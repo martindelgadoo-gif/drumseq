@@ -20,9 +20,16 @@ jobs:
 
       - name: Levantar el toolchain de la RG35XX
         run: |
-          docker run -d --name tc -v "$GITHUB_WORKSPACE":/root/workspace aveferrum/rg35xx-toolchain sleep infinity
-          echo "--- /opt ---"
-          docker exec tc bash -c 'ls /opt; ls /opt/miyoo/bin 2>/dev/null | head -30; which arm-miyoo-linux-uclibcgnueabi-gcc || true'
+          IMG=""
+          for i in miyoocfw/toolchain:latest aveferrum/rg35xx-toolchain:latest; do
+            echo "== probando $i =="
+            if docker pull "$i"; then IMG="$i"; break; fi
+          done
+          [ -n "$IMG" ] || { echo "Ninguna imagen de toolchain disponible"; exit 1; }
+          echo "usando $IMG"
+          docker run -d --name tc -v "$GITHUB_WORKSPACE":/root/workspace "$IMG" sleep infinity
+          echo "--- compiladores ---"
+          docker exec tc bash -c 'ls /opt; find / -name "arm-*-gcc" -not -path "*/proc/*" 2>/dev/null | head; find / -name "SDL.h" 2>/dev/null | head; find / -name "sdl-config" 2>/dev/null | head' || true
 
       - name: Compilar
         run: |
@@ -32,7 +39,7 @@ jobs:
       - name: Revisar el binario
         run: |
           file build/drumseq.elf || true
-          docker exec tc bash -c 'cd /root/workspace && /opt/miyoo/bin/arm-miyoo-linux-uclibcgnueabi-readelf -d build/drumseq.elf | grep NEEDED; /opt/miyoo/bin/arm-miyoo-linux-uclibcgnueabi-readelf -A build/drumseq.elf | head -12' || true
+          docker exec tc bash -c 'cd /root/workspace && R=$(ls /opt/*/bin/arm-*-readelf /opt/*/usr/bin/arm-*-readelf 2>/dev/null | head -1); $R -d build/drumseq.elf | grep NEEDED; $R -A build/drumseq.elf | head -12' || true
 
       - name: Armar el paquete
         run: |
