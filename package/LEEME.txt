@@ -16,6 +16,8 @@ CONTROLES
   B (toque)      escuchar el sonido de la fila
   B + izq/der    secuencia anterior/siguiente (si esta sonando, cambia al terminar la vuelta)
   B + arriba/abajo  kit anterior/siguiente
+  B + A             TRESILLO por secuencia (12 pasos por pagina, 3 por tiempo) / vuelve a recto
+  B + Y             SWING: 50 (apagado) 54 58 62 66 70 75 %  (se aplica en modo recto)
   B + L/R           skin anterior/siguiente (colores; archivos en skins\, por defecto 909)
   L / R          pagina anterior/siguiente
   X (mantener)   FILL: las filas con golpes en el patron de fill reemplazan al patron
@@ -29,5 +31,6 @@ CONTROLES
   SELECT + Y     autofill: apagado / cada 2 / 4 / 8 vueltas (suena en la ultima pagina)
   SELECT + START guardar y salir
 
+Control: si un boton se queda "pegado", el programa lo suelta solo a los 250 ms (revisa el estado real).
 Todo se guarda solo en song.dat (al parar, cada pocos segundos tras editar y al salir).
 Si algo falla, mira log.txt en esta carpeta.
