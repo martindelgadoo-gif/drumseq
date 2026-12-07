@@ -23,7 +23,7 @@ enum {
     C_ACC, C_CURSOR, C_PLAY, C_MUTE, C_WHITE, C_EDGE, NCOLORS
 };
 
-extern const uint8_t PALETTE[NCOLORS][3];
+extern uint8_t PALETTE[NCOLORS][3];
 extern const char *BUTTON_NAMES[B_COUNT];
 
 typedef struct App App;
@@ -38,6 +38,8 @@ void app_tick(App *a, int ms);
 void app_render(App *a, uint8_t *px);               /* W*H indices de paleta */
 void app_audio(App *a, int16_t *out, int frames);   /* estereo intercalado */
 int app_wants_quit(App *a);
+int app_take_skin_req(App *a);                      /* +1 / -1 / 0: B+R / B+L */
+void app_say(App *a, const char *m);
 void app_save(App *a);
 
 /* ayudas de dibujo (las usa tambien la pantalla de configuracion de botones) */
