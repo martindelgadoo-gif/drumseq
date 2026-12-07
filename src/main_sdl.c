@@ -261,10 +261,29 @@ static int real_state(int code)
     }
 }
 
+/* estado real de un codigo, contrastado con el kernel (evdev): si el SDL cree que algo
+   sigue apretado pero ningun alias evdev del mismo boton lo esta, manda el kernel */
+static int truth_state(int code)
+{
+    int s = real_state(code), b, j, k, known = 0, any = 0;
+    if (s != 1 || code >= 40000) return s;
+    for (b = 0; b < B_COUNT; b++)
+        for (j = 0; j < NALIAS; j++)
+            if (keymap[b][j] == code)
+                for (k = 0; k < NALIAS; k++) {
+                    int c2 = keymap[b][k];
+                    if (c2 >= 40000) {
+                        int r = real_state(c2);
+                        if (r >= 0) { known = 1; if (r) any = 1; }
+                    }
+                }
+    return (known && !any) ? 0 : s;
+}
+
 /* suelta lo que quedo "pegado": cada 250 ms (o si se perdio un evento) revisa el estado real */
 static void resync(void)
 {
-    static Uint32 last;
+    static Uint32 last, since[64], lastlog;
     Uint32 now = SDL_GetTicks();
     int i;
     if (!g_resync && now - last < 250) return;
@@ -272,11 +291,20 @@ static void resync(void)
     SDL_JoystickUpdate();
     for (i = ndown - 1; i >= 0; i--) {
         int code = downc[i];
-        if (real_state(code) == 0) {
+        int st = truth_state(code);
+        if (st == 0) {
             if (logf && nlog < 300) { fprintf(logf, "resync: suelto %d\n", code); fflush(logf); nlog++; }
             qpush(code, 0);
+        } else if (logf && nlog < 300 && now - lastlog > 3000) {
+            /* diagnostico: algo lleva mas de 3 s apretado segun el sistema */
+            if (since[i & 63] == 0) since[i & 63] = now;
+            if (now - since[i & 63] > 3000) {
+                fprintf(logf, "pegado? codigo %d sdl=%d kernel=%d\n", code, real_state(code), st);
+                fflush(logf); nlog++; lastlog = now;
+            }
         }
     }
+    if (ndown == 0) memset(since, 0, sizeof since);
 }
 
 static void dispatch(App *ap, int code, int down)
