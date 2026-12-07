@@ -2,6 +2,7 @@
 #include <SDL/SDL.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <signal.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -9,6 +10,13 @@
 #include <string.h>
 
 #include "core.h"
+
+#ifndef EVIOCGKEY
+#define EVIOCGKEY(len) ((2U << 30) | ((unsigned)'E' << 8) | 0x18U | ((unsigned)(len) << 16))
+#endif
+#ifndef EVIOCGABS
+#define EVIOCGABS(abs) ((2U << 30) | ((unsigned)'E' << 8) | (0x40U + (unsigned)(abs)) | (24U << 16))
+#endif
 
 static App *app;
 static FILE *logf;
@@ -24,7 +32,7 @@ static void lock_fn(void) { SDL_LockAudio(); }
 static void unlock_fn(void) { SDL_UnlockAudio(); }
 
 #define NALIAS 8
-static Uint32 pal[NCOLORS];
+static Uint32 pal[NCOLORS], paldim[NCOLORS];
 
 static void present(SDL_Surface *s, const uint8_t *px)
 {
@@ -38,10 +46,12 @@ static void present(SDL_Surface *s, const uint8_t *px)
             Uint8 *row = (Uint8 *)s->pixels + (size_t)(oy + y * sc + dy) * s->pitch + (size_t)ox * bpp;
             if (bpp == 2) {
                 Uint16 *r = (Uint16 *)row;
-                for (x = 0; x < W; x++) { Uint16 c = (Uint16)pal[px[y * W + x]]; r[x * sc] = c; if (sc == 2) r[x * sc + 1] = c; }
+                const Uint32 *pp = (sc == 2 && dy == 1) ? paldim : pal;
+                for (x = 0; x < W; x++) { Uint16 c = (Uint16)pp[px[y * W + x]]; r[x * sc] = c; if (sc == 2) r[x * sc + 1] = c; }
             } else if (bpp == 4) {
                 Uint32 *r = (Uint32 *)row;
-                for (x = 0; x < W; x++) { Uint32 c = pal[px[y * W + x]]; r[x * sc] = c; if (sc == 2) r[x * sc + 1] = c; }
+                const Uint32 *pp = (sc == 2 && dy == 1) ? paldim : pal;
+                for (x = 0; x < W; x++) { Uint32 c = pp[px[y * W + x]]; r[x * sc] = c; if (sc == 2) r[x * sc + 1] = c; }
             }
         }
     }
@@ -122,7 +132,7 @@ static int translate(const SDL_Event *e, int *code, int *down)
     case SDL_JOYAXISMOTION: {
         int ax = e->jaxis.axis & 31, v = e->jaxis.value, s;
         for (s = 0; s < 2; s++) {
-            int now = s ? v > 16000 : v < -16000, idx = ax * 2 + s;
+            int was = axstate[ax * 2 + s], now = s ? (was ? v > 9000 : v > 18000) : (was ? v < -9000 : v < -18000), idx = ax * 2 + s;
             /* idx par = negativo (arriba/izq), impar = positivo; codigos 30000+ eje*2+s con s=1 positivo */
             if (now != axstate[idx]) { code[n] = 30000 + (s ? ax * 2 + 1 : ax * 2); down[n] = now; axstate[idx] = now; n++; }
         }
@@ -132,7 +142,7 @@ static int translate(const SDL_Event *e, int *code, int *down)
     return 0;
 }
 
-static int last_code = -1, g_quit;
+static int last_code = -1, g_quit, g_resync;
 static int evfd[8], nev;
 static int qc[256], qd[256], qh, qt;
 static unsigned heldmask[B_COUNT];
@@ -140,6 +150,7 @@ static unsigned heldmask[B_COUNT];
 static void qpush(int c, int d)
 {
     if (((qt + 1) & 255) != qh) { qc[qt] = c; qd[qt] = d; qt = (qt + 1) & 255; }
+    else g_resync = 1;   /* se perdio un evento: reconciliar con el estado real */
 }
 
 static void log_input(int code, int down)
@@ -196,9 +207,87 @@ static int next_input(int *code, int *down)
 
 static void drain_input(void) { int c, d; while (next_input(&c, &d)) { } }
 
+/* codigos que creemos presionados + antirrebote */
+static int downc[64], ndown;
+static Uint32 lastup[256];
+
+static void note_down(int code, int down)
+{
+    int i;
+    for (i = 0; i < ndown; i++) if (downc[i] == code) break;
+    if (down) { if (i == ndown && ndown < 64) downc[ndown++] = code; }
+    else if (i < ndown) downc[i] = downc[--ndown];
+}
+
+/* estado real de un codigo: 1 abajo, 0 arriba, -1 no se puede saber */
+static int real_state(int code)
+{
+    if (code < 10000) {
+        int n = 0;
+        Uint8 *ks = SDL_GetKeyState(&n);
+        return (code > 0 && code < n) ? (ks[code] != 0) : -1;
+    }
+    if (code < 20000) return joy ? SDL_JoystickGetButton(joy, code - 10000) != 0 : -1;
+    if (code < 30000) return joy ? (SDL_JoystickGetHat(joy, 0) & (code - 20000)) != 0 : -1;
+    if (code < 40000) {
+        int ax = (code - 30000) / 2, pos = (code - 30000) & 1, v;
+        if (!joy) return -1;
+        v = SDL_JoystickGetAxis(joy, ax);
+        return pos ? v > 9000 : v < -9000;
+    }
+    if (code < 50000) {
+        int i, known = 0;
+        for (i = 0; i < nev; i++) {
+            unsigned char bits[96];
+            memset(bits, 0, sizeof bits);
+            if (ioctl(evfd[i], EVIOCGKEY(sizeof bits), bits) >= 0) {
+                int c = code - 40000;
+                known = 1;
+                if (c >= 0 && c < (int)sizeof bits * 8 && (bits[c >> 3] >> (c & 7) & 1)) return 1;
+            }
+        }
+        return known ? 0 : -1;
+    }
+    {
+        int c = (code - 50000) >> 1, pos = (code - 50000) & 1, i, known = 0;
+        for (i = 0; i < nev; i++) {
+            int32_t ai[6];
+            if (ioctl(evfd[i], EVIOCGABS(c), ai) >= 0) {
+                known = 1;
+                if (pos ? ai[0] > 0 : ai[0] < 0) return 1;
+            }
+        }
+        return known ? 0 : -1;
+    }
+}
+
+/* suelta lo que quedo "pegado": cada 250 ms (o si se perdio un evento) revisa el estado real */
+static void resync(void)
+{
+    static Uint32 last;
+    Uint32 now = SDL_GetTicks();
+    int i;
+    if (!g_resync && now - last < 250) return;
+    last = now; g_resync = 0;
+    SDL_JoystickUpdate();
+    for (i = ndown - 1; i >= 0; i--) {
+        int code = downc[i];
+        if (real_state(code) == 0) {
+            if (logf && nlog < 300) { fprintf(logf, "resync: suelto %d\n", code); fflush(logf); nlog++; }
+            qpush(code, 0);
+        }
+    }
+}
+
 static void dispatch(App *ap, int code, int down)
 {
     int b, j;
+    {   /* antirrebote: un "abajo" a menos de 14 ms de su "arriba" es ruido del contacto */
+        Uint32 t = SDL_GetTicks();
+        if (down && t - lastup[code & 255] < 14 && lastup[code & 255]) return;
+        if (!down) lastup[code & 255] = t ? t : 1;
+    }
+    note_down(code, down);
     log_input(code, down);
     for (b = 0; b < B_COUNT; b++)
         for (j = 0; j < NALIAS; j++)
@@ -285,20 +374,23 @@ static void scan_skins(void)
 static void paint_pal(void)
 {
     int i;
-    for (i = 0; i < NCOLORS; i++) pal[i] = SDL_MapRGB(g_scr->format, PALETTE[i][0], PALETTE[i][1], PALETTE[i][2]);
+    for (i = 0; i < NCOLORS; i++) {
+        pal[i] = SDL_MapRGB(g_scr->format, PALETTE[i][0], PALETTE[i][1], PALETTE[i][2]);
+        paldim[i] = SDL_MapRGB(g_scr->format, PALETTE[i][0] * 82 / 100, PALETTE[i][1] * 82 / 100, PALETTE[i][2] * 82 / 100);
+    }
 }
 
 static int apply_skin(int idx)
 {
     char path[80], line[96];
-    uint8_t tmp[NCOLORS][3];
+    uint8_t tmp[NSKINCOL][3];
     int n = 0;
     FILE *f;
-    if (idx == 0) { memcpy(PALETTE, defpal, sizeof PALETTE); paint_pal(); curskin = 0; return 1; }
+    if (idx == 0) { memcpy(PALETTE, defpal, sizeof PALETTE); pal_derive(); paint_pal(); curskin = 0; return 1; }
     snprintf(path, sizeof path, "skins/%s.skin", skinname[idx]);
     f = fopen(path, "r");
     if (!f) return 0;
-    while (n < NCOLORS && fgets(line, sizeof line, f)) {
+    while (n < NSKINCOL && fgets(line, sizeof line, f)) {
         int r, g, b;
         if (line[0] == '#') continue;
         if (sscanf(line, "%d %d %d", &r, &g, &b) == 3) {
@@ -306,8 +398,9 @@ static int apply_skin(int idx)
         }
     }
     fclose(f);
-    if (n < NCOLORS) return 0;
-    memcpy(PALETTE, tmp, sizeof PALETTE);
+    if (n < NSKINCOL) return 0;
+    memcpy(PALETTE, tmp, sizeof tmp);
+    pal_derive();
     paint_pal();
     curskin = idx;
     return 1;
@@ -414,6 +507,7 @@ int main(int argc, char **argv)
         { static int fr = 0; selftest_run(scr, fr++, &run); }
 #endif
         Uint32 now;
+        resync();
         while (next_input(&code, &down)) dispatch(app, code, down);
         if (g_quit) run = 0;
         sk = app_take_skin_req(app);
