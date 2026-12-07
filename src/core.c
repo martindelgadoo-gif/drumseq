@@ -107,6 +107,14 @@ void pal_derive(void)
             PALETTE[C_KICK_L + i][k] = (uint8_t)(PALETTE[base[i]][k] * 52 / 100);
         }
     for (k = 0; k < 3; k++) {
+        PALETTE[C_T5][k] = (uint8_t)lerp_up(PALETTE[C_KICK][(k + 1) % 3], 30);
+        PALETTE[C_T6][k] = (uint8_t)lerp_up(PALETTE[C_KICK][(k + 2) % 3], 30);
+        PALETTE[C_T5_H][k] = (uint8_t)lerp_up(PALETTE[C_T5][k], 38);
+        PALETTE[C_T6_H][k] = (uint8_t)lerp_up(PALETTE[C_T6][k], 38);
+        PALETTE[C_T5_L][k] = (uint8_t)(PALETTE[C_T5][k] * 52 / 100);
+        PALETTE[C_T6_L][k] = (uint8_t)(PALETTE[C_T6][k] * 52 / 100);
+    }
+    for (k = 0; k < 3; k++) {
         PALETTE[C_GRID_H][k] = (uint8_t)lerp_up(PALETTE[C_GRID][k], 22);
         PALETTE[C_GRID_L][k] = (uint8_t)(PALETTE[C_GRID][k] * 58 / 100);
         PALETTE[C_GRID2_H][k] = (uint8_t)lerp_up(PALETTE[C_GRID2][k], 22);
@@ -114,8 +122,8 @@ void pal_derive(void)
     }
 }
 
-static const int TRKCOL[NTRK] = { C_KICK, C_SNARE, C_HAT, C_PERC };
-static const char *TRKNAME[NTRK] = { "BOMBO", "CAJA", "HAT", "PERC" };
+static const int TRKCOL[NTRK] = { C_KICK, C_SNARE, C_HAT, C_PERC, C_T5, C_T6 };
+static const char *TRKNAME[NTRK] = { "BOMBO", "CAJA", "HAT", "PERC", "PALMA", "HAT A" };
 
 /* ------------------------------------------------------------------ */
 /* kit sintetico (sin libm)                                            */
@@ -142,6 +150,8 @@ static void gen_synth(int trk, Sample *s)
     case 0: n = SR * 40 / 100; break;
     case 1: n = SR * 25 / 100; break;
     case 2: n = SR * 8 / 100; break;
+    case 4: n = SR * 22 / 100; break;
+    case 5: n = SR * 30 / 100; break;
     default: n = SR * 15 / 100; break;
     }
     mono = (int16_t *)malloc((size_t)n * 2);
@@ -174,6 +184,17 @@ static void gen_synth(int trk, Sample *s)
                 prev = noise;
                 out = (int)(((long long)d * env) >> 16) * 5 / 8;
                 env = (int)(((long long)env * ekoef(SR * 14 / 1000)) >> 16);
+            } else if (trk == 4) {   /* palma: tres rafagas de ruido y cola */
+                int d = noise - prev;
+                int burst = (i < SR * 9 / 1000) ? ((i % (SR * 3 / 1000)) < SR * 2 / 1000 ? 65535 : 18000) : 0;
+                prev = noise;
+                out = (int)(((long long)(d / 2 + noise / 3) * (burst > env ? burst : env)) >> 16) * 5 / 8;
+                env = (int)(((long long)env * ekoef(SR * 42 / 1000)) >> 16);
+            } else if (trk == 5) {   /* hat abierto */
+                int d = noise - prev;
+                prev = noise;
+                out = (int)(((long long)d * env) >> 16) * 5 / 8;
+                env = (int)(((long long)env * ekoef(SR * 85 / 1000)) >> 16);
             } else {
                 ph += (unsigned)(1250 * 65536 / SR);
                 ph2 += (unsigned)(1900 * 65536 / SR);
@@ -328,9 +349,11 @@ static int classify(const char *name)
     t[63] = 0;
     lower(t);
     if (strstr(t, "kick") || strstr(t, "bombo") || strstr(t, "bd")) return 0;
+    if (strstr(t, "open") || strstr(t, "ohat") || strstr(t, "abierto") || strstr(t, "oh_") || strstr(t, "_oh") || strstr(t, "hat_a")) return 5;
+    if (strstr(t, "clap") || strstr(t, "palma")) return 4;
     if (strstr(t, "snare") || strstr(t, "caja") || strstr(t, "snr") || strstr(t, "sd")) return 1;
     if (strstr(t, "hat") || strstr(t, "hh") || strstr(t, "charles")) return 2;
-    if (strstr(t, "perc") || strstr(t, "clap") || strstr(t, "rim") || strstr(t, "tom") || strstr(t, "conga") ||
+    if (strstr(t, "perc") || strstr(t, "rim") || strstr(t, "tom") || strstr(t, "conga") ||
         strstr(t, "cow") || strstr(t, "shaker") || strstr(t, "tamb") || strstr(t, "pc")) return 3;
     return -1;
 }
@@ -368,7 +391,7 @@ static void load_kit(App *a, int idx, Sample out[NTRK], char *err, size_t errn)
 {
     int t;
     char files[40][64];
-    int nf = 0, assigned[NTRK] = { -1, -1, -1, -1 };
+    int nf = 0, assigned[NTRK] = { -1, -1, -1, -1, -1, -1 };
     int used[40];
     memset(used, 0, sizeof used);
     memset(out, 0, sizeof(Sample) * NTRK);
@@ -482,7 +505,14 @@ static void seq_defaults(App *a)
     }
 }
 
-static const char MAGIC[4] = { 'D', 'S', 'Q', '2' };
+static const char MAGIC[4] = { 'D', 'S', 'Q', '3' };
+static const char MAGIC2[4] = { 'D', 'S', 'Q', '2' };   /* formato anterior: 4 pistas */
+
+typedef struct {
+    uint8_t len;
+    uint8_t m[4][MAXSTEPS];
+    uint8_t f[4][PAGE];
+} Seq4;
 
 void app_save(App *a)
 {
@@ -519,17 +549,31 @@ static void load_song(App *a, char *kitname)
     int cur, af, sp, t, s;
     int mu[NTRK];
     Seq tmp[NSEQ];
+    int old = 0, nt;
     snprintf(path, sizeof path, "%s/song.dat", a->dir);
     kitname[0] = 0;
     f = fopen(path, "rb");
     if (!f) return;
-    if (fread(mg, 1, 4, f) != 4 || memcmp(mg, MAGIC, 4)) { fclose(f); return; }
+    if (fread(mg, 1, 4, f) != 4) { fclose(f); return; }
+    if (!memcmp(mg, MAGIC2, 4)) old = 1;
+    else if (memcmp(mg, MAGIC, 4)) { fclose(f); return; }
+    nt = old ? 4 : NTRK;
     if (fread(&bpm, sizeof bpm, 1, f) != 1) { fclose(f); return; }
     cur = fgetc(f); af = fgetc(f); sp = fgetc(f);
-    for (t = 0; t < NTRK; t++) mu[t] = fgetc(f);
+    memset(mu, 0, sizeof mu);
+    for (t = 0; t < nt; t++) mu[t] = fgetc(f);
     if (fread(kitname, 1, 32, f) != 32) { fclose(f); kitname[0] = 0; return; }
     kitname[31] = 0;
-    if (fread(tmp, sizeof(Seq), NSEQ, f) != NSEQ) { fclose(f); kitname[0] = 0; return; }
+    memset(tmp, 0, sizeof tmp);
+    if (old) {
+        Seq4 o[NSEQ];
+        if (fread(o, sizeof(Seq4), NSEQ, f) != NSEQ) { fclose(f); kitname[0] = 0; return; }
+        for (s = 0; s < NSEQ; s++) {
+            tmp[s].len = o[s].len;
+            memcpy(tmp[s].m, o[s].m, sizeof o[s].m);
+            memcpy(tmp[s].f, o[s].f, sizeof o[s].f);
+        }
+    } else if (fread(tmp, sizeof(Seq), NSEQ, f) != NSEQ) { fclose(f); kitname[0] = 0; return; }
     {   /* campos nuevos al final (los archivos viejos no los traen) */
         int sw = fgetc(f);
         uint8_t tr[NSEQ];
@@ -666,8 +710,8 @@ void app_audio(App *a, int16_t *out, int frames)
                 if (++v->pos >= v->n) v->on = 0;
             }
         }
-        l = (l * 200) >> 8;
-        r = (r * 200) >> 8;
+        l = (l * 176) >> 8;
+        r = (r * 176) >> 8;
         out[2 * i] = clamp16(l);
         out[2 * i + 1] = clamp16(r);
     }
@@ -975,9 +1019,10 @@ static void txtf(uint8_t *px, int x, int y, int col, const char *fmt, int v)
 }
 
 #define GX 52
-#define GY 62
+#define GY 60
 #define CW 16
-#define RH 28
+#define RH 19
+#define CH (RH - 3)   /* alto de celda */
 
 /* tecla con bisel estilo caja de ritmos */
 static void key(uint8_t *px, int x, int y, int w, int h, int base, int hi, int lo)
@@ -1008,8 +1053,8 @@ void app_render(App *a, uint8_t *px)
     int ps = a->step - 1;
     int fill_on, gw = 16 * CW;
     char b[64];
-    static const int HI[NTRK] = { C_KICK_H, C_SNARE_H, C_HAT_H, C_PERC_H };
-    static const int LO[NTRK] = { C_KICK_L, C_SNARE_L, C_HAT_L, C_PERC_L };
+    static const int HI[NTRK] = { C_KICK_H, C_SNARE_H, C_HAT_H, C_PERC_H, C_T5_H, C_T6_H };
+    static const int LO[NTRK] = { C_KICK_L, C_SNARE_L, C_HAT_L, C_PERC_L, C_T5_L, C_T6_L };
     if (ps < 0) ps = s->len * pz - 1;
     fill_on = a->playing && (a->fillheld || (a->autofill && ps / pz == s->len - 1 && (a->loops % a->autofill) == a->autofill - 1));
     ui_clear(px, C_BG);
@@ -1075,48 +1120,43 @@ void app_render(App *a, uint8_t *px)
     ui_text(px, 266, 42, a->follow ? "SIGUE" : "FIJO", a->follow ? C_CURSOR : C_DIM);
 
     /* ---- rejilla: marco doble + cristal ---- */
-    ui_rect(px, GX - 4, GY - 4, gw + 6, NTRK * RH + 4, C_PANEL);
-    ui_frame(px, GX - 5, GY - 5, gw + 8, NTRK * RH + 6, C_EDGE);
+    ui_rect(px, GX - 4, GY - 4, gw + 6, NTRK * RH + 3, C_PANEL);
+    ui_frame(px, GX - 5, GY - 5, gw + 8, NTRK * RH + 5, C_EDGE);
     ui_rect(px, GX - 5, GY - 5, gw + 8, 1, C_GRID2_H);
     for (c = 0; c < pz; c += grp) ui_rect(px, GX + c * cw, GY - 8, 2, 3, C_DIM);   /* marcas de tiempo */
     for (t = 0; t < NTRK; t++) {
         int y = GY + t * RH;
         int col = TRKCOL[t];
-        /* etiqueta de pista con riel y LED */
-        ui_rect(px, 0, y, 4, RH - 4, a->mute[t] ? C_MUTE : col);
-        ui_rect(px, 4, y, 1, RH - 4, a->mute[t] ? C_BG : LO[t]);
-        ui_text(px, 8, y + 4, TRKNAME[t], a->mute[t] ? C_MUTE : col);
-        if (a->mute[t]) ui_text(px, 8, y + 14, "MUDO", C_MUTE);
-        else ui_rect(px, 8, y + 16, 8, 2, col);
+        /* etiqueta de pista con riel */
+        ui_rect(px, 0, y, 4, CH, a->mute[t] ? C_MUTE : col);
+        ui_rect(px, 4, y, 1, CH, a->mute[t] ? C_BG : LO[t]);
+        ui_text(px, 6, y + 4, TRKNAME[t], a->mute[t] ? C_MUTE : col);
+        if (a->mute[t]) ui_rect(px, 6, y + 7, 8 * (int)strlen(TRKNAME[t]), 1, C_MUTE);   /* tachado */
         for (c = 0; c < pz; c++) {
             int x = GX + c * cw;
             int v = a->fillmode ? s->f[t][c] : s->m[t][page * PAGE + c];
             int alt = (c / grp) & 1;
-            key(px, x, y, cw - 2, RH - 4, alt ? C_GRID2 : C_GRID, alt ? C_GRID2_H : C_GRID_H, alt ? C_GRID2_L : C_GRID_L);
+            key(px, x, y, cw - 2, CH, alt ? C_GRID2 : C_GRID, alt ? C_GRID2_H : C_GRID_H, alt ? C_GRID2_L : C_GRID_L);
             if (v) {
-                if (a->mute[t]) key(px, x, y, cw - 2, RH - 4, C_MUTE, C_GRID2, C_BG);
+                if (a->mute[t]) key(px, x, y, cw - 2, CH, C_MUTE, C_GRID2, C_BG);
                 else {
-                    key(px, x, y, cw - 2, RH - 4, col, HI[t], LO[t]);
+                    key(px, x, y, cw - 2, CH, col, HI[t], LO[t]);
                     ui_rect(px, x + 1, y + 1, cw - 4, 1, C_WHITE);            /* brillo superior */
-                    ui_rect(px, x + 2, y + RH - 7, cw - 6, 1, LO[t]);         /* sombra interior */
                 }
-                if (v == 2) ui_rect(px, x + 3, y + 4, cw - 8, 5, C_ACC);     /* acento */
-                else ui_rect(px, x + 3, y + 4, cw - 8, 2, HI[t]);
+                if (v == 2) ui_rect(px, x + 3, y + 4, cw - 8, 6, C_ACC);     /* acento */
+                else ui_rect(px, x + 3, y + 5, cw - 8, 2, HI[t]);
             }
         }
     }
-    /* cabezal: columna iluminada sobre toda la rejilla + marcas */
+    /* cabezal: contorno sobre la columna en todas las pistas */
     if (a->playing && !a->fillmode && ps / pz == page) {
         int x = GX + (ps % pz) * cw;
-        for (t = 0; t < NTRK; t++) {
-            ui_frame(px, x, GY + t * RH, cw - 2, RH - 4, C_PLAY);
-            ui_frame(px, x + 1, GY + t * RH + 1, cw - 4, RH - 6, C_PLAY);
-        }
+        for (t = 0; t < NTRK; t++) ui_frame(px, x, GY + t * RH, cw - 2, CH, C_PLAY);
         ui_rect(px, x, GY - 8, cw - 2, 3, C_PLAY);
         ui_rect(px, x, GY + NTRK * RH - 1, cw - 2, 3, C_PLAY);
     }
-    ui_frame(px, GX + a->ccol * cw - 1, GY + a->ctrk * RH - 1, cw, RH - 2, C_CURSOR);
-    ui_frame(px, GX + a->ccol * cw - 2, GY + a->ctrk * RH - 2, cw + 2, RH, C_CURSOR);
+    ui_frame(px, GX + a->ccol * cw - 1, GY + a->ctrk * RH - 1, cw, CH + 2, C_CURSOR);
+    ui_frame(px, GX + a->ccol * cw - 2, GY + a->ctrk * RH - 2, cw + 2, CH + 4, C_CURSOR);
 
     /* ---- barra de estado ---- */
     ui_rect(px, 0, 177, W, 12, C_PANEL);
@@ -1128,9 +1168,10 @@ void app_render(App *a, uint8_t *px)
     if (a->flash_ms > 0) {
         int w = (int)strlen(a->flash) * 8 + 12;
         if (w > W - 4) w = W - 4;
-        ui_rect(px, (W - w) / 2, 164, w, 13, C_PANEL);
-        ui_frame(px, (W - w) / 2, 164, w, 13, C_CURSOR);
-        ui_text(px, (W - w) / 2 + 6, 167, a->flash, C_TEXT);
+        ui_rect(px, 0, 178, W, 10, C_PANEL);
+        ui_frame(px, (W - w) / 2, 177, w, 12, C_CURSOR);
+        ui_rect(px, (W - w) / 2 + 1, 178, w - 2, 10, C_PANEL);
+        ui_text(px, (W - w) / 2 + 6, 179, a->flash, C_TEXT);
     }
 
     /* ---- ayuda ---- */
