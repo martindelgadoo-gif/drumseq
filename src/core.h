@@ -7,7 +7,7 @@
 #define SR 44100
 #define W 320
 #define H 240
-#define NTRK 4
+#define NTRK 6
 #define NSEQ 8
 #define MAXPAGE 8
 #define PAGE 16
@@ -24,7 +24,8 @@ enum {
     C_ACC, C_CURSOR, C_PLAY, C_MUTE, C_WHITE, C_EDGE,
     /* derivados (bisel de las teclas), los calcula pal_derive() */
     C_KICK_H, C_SNARE_H, C_HAT_H, C_PERC_H, C_KICK_L, C_SNARE_L, C_HAT_L, C_PERC_L,
-    C_GRID_H, C_GRID_L, C_GRID2_H, C_GRID2_L, NCOLORS
+    C_GRID_H, C_GRID_L, C_GRID2_H, C_GRID2_L,
+    C_T5, C_T6, C_T5_H, C_T6_H, C_T5_L, C_T6_L, NCOLORS
 };
 
 extern uint8_t PALETTE[NCOLORS][3];
