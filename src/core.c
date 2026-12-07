@@ -48,6 +48,8 @@ struct App {
     int held[B_COUNT], hold_ms[B_COUNT], rep_ms[B_COUNT];
     int b_used, sel_used, fillheld;
     int quit, dirty, dirty_ms, skin_req;
+    int swing;               /* 50..75 (%), 50 = recto */
+    uint8_t tri[NSEQ];       /* 1 = la secuencia va en tresillos (12 pasos por pagina) */
     int flash_ms;
     char flash[48];
     int blink_ms;
@@ -92,6 +94,25 @@ uint8_t PALETTE[NCOLORS][3] = {
     {255, 255, 255}, /* WHITE */
     {104, 104, 110}  /* EDGE */
 };
+
+static int lerp_up(int v, int pct) { return v + (255 - v) * pct / 100; }
+
+void pal_derive(void)
+{
+    static const int base[4] = { C_KICK, C_SNARE, C_HAT, C_PERC };
+    int i, k;
+    for (i = 0; i < 4; i++)
+        for (k = 0; k < 3; k++) {
+            PALETTE[C_KICK_H + i][k] = (uint8_t)lerp_up(PALETTE[base[i]][k], 38);
+            PALETTE[C_KICK_L + i][k] = (uint8_t)(PALETTE[base[i]][k] * 52 / 100);
+        }
+    for (k = 0; k < 3; k++) {
+        PALETTE[C_GRID_H][k] = (uint8_t)lerp_up(PALETTE[C_GRID][k], 22);
+        PALETTE[C_GRID_L][k] = (uint8_t)(PALETTE[C_GRID][k] * 58 / 100);
+        PALETTE[C_GRID2_H][k] = (uint8_t)lerp_up(PALETTE[C_GRID2][k], 22);
+        PALETTE[C_GRID2_L][k] = (uint8_t)(PALETTE[C_GRID2][k] * 58 / 100);
+    }
+}
 
 static const int TRKCOL[NTRK] = { C_KICK, C_SNARE, C_HAT, C_PERC };
 static const char *TRKNAME[NTRK] = { "KICK", "SNARE", "HAT", "PERC" };
@@ -483,6 +504,8 @@ void app_save(App *a)
     { int t; for (t = 0; t < NTRK; t++) fputc(a->mute[t], f); }
     fwrite(kn, 1, 32, f);
     fwrite(a->seq, sizeof(Seq), NSEQ, f);
+    fputc(a->swing, f);
+    fwrite(a->tri, 1, NSEQ, f);
     fclose(f);
     a->dirty = 0;
 }
@@ -507,6 +530,12 @@ static void load_song(App *a, char *kitname)
     if (fread(kitname, 1, 32, f) != 32) { fclose(f); kitname[0] = 0; return; }
     kitname[31] = 0;
     if (fread(tmp, sizeof(Seq), NSEQ, f) != NSEQ) { fclose(f); kitname[0] = 0; return; }
+    {   /* campos nuevos al final (los archivos viejos no los traen) */
+        int sw = fgetc(f);
+        uint8_t tr[NSEQ];
+        if (sw >= 50 && sw <= 75) a->swing = sw;
+        if (fread(tr, 1, NSEQ, f) == NSEQ) { int q; for (q = 0; q < NSEQ; q++) a->tri[q] = tr[q] ? 1 : 0; }
+    }
     fclose(f);
     for (s = 0; s < NSEQ; s++) {
         if (tmp[s].len < 1 || tmp[s].len > MAXPAGE) tmp[s].len = 1;
@@ -531,6 +560,8 @@ App *app_new(const char *dir)
     if (!a) return 0;
     snprintf(a->dir, sizeof a->dir, "%s", dir);
     a->bpm = 120;
+    a->swing = 50;
+    pal_derive();
     a->queued = -1;
     a->follow = 1;
     seq_defaults(a);
@@ -570,18 +601,22 @@ static void trig(App *a, int t, int vol)
     v->on = 1;
 }
 
+static int psz(const App *a) { return a->tri[a->cur] ? 12 : PAGE; }
+
 static int row_has(const uint8_t *r, int n) { int i; for (i = 0; i < n; i++) if (r[i]) return 1; return 0; }
 
 static void do_step(App *a)
 {
     Seq *s = &a->seq[a->cur];
-    int total = s->len * PAGE;
+    int pz = psz(a);
+    int total = s->len * pz;
     int n = a->step;
-    int page = n / PAGE, col = n % PAGE;
+    int page = n / pz, col = n % pz;
+    int idx = page * PAGE + col;
     int fill = a->fillheld || (a->autofill && page == s->len - 1 && (a->loops % a->autofill) == a->autofill - 1);
     int t;
     for (t = 0; t < NTRK; t++) {
-        int v = s->m[t][n];
+        int v = s->m[t][idx];
         if (fill && row_has(s->f[t], PAGE)) v = s->f[t][col];
         if (v && !a->mute[t]) {
             trig(a, t, v == 2 ? 256 : 170);
@@ -608,9 +643,12 @@ void app_audio(App *a, int16_t *out, int frames)
         int l = 0, r = 0;
         a->dbg_frame++;
         if (a->playing) {
-            a->acc += a->bpm * 4;
-            if (a->acc >= SR * 60) {
-                a->acc -= SR * 60;
+            int tri = a->tri[a->cur];
+            int thr = SR * 60;
+            a->acc += a->bpm * (tri ? 3 : 4);
+            if (!tri && a->swing > 50) thr = (a->step & 1) ? SR * 60 / 50 * a->swing : SR * 60 / 50 * (100 - a->swing);
+            if (a->acc >= thr) {
+                a->acc -= thr;
                 do_step(a);
             }
         }
@@ -676,10 +714,10 @@ static void set_len(App *a, int delta)
     if (n < 1) n = 1;
     if (n > MAXPAGE) n = MAXPAGE;
     s->len = (uint8_t)n;
-    if (a->step >= n * PAGE) a->step = 0;
+    if (a->step >= n * psz(a)) a->step = 0;
     page_of_cursor_valid(a);
     mark(a);
-    snprintf(m, sizeof m, "LARGO %d PASOS", n * PAGE);
+    snprintf(m, sizeof m, "LARGO %d PASOS", n * psz(a));
     say(a, m);
 }
 
@@ -720,10 +758,10 @@ static void nav(App *a, int b, int sel, int bm)
     case B_DOWN: a->ctrk = (a->ctrk + 1) % NTRK; break;
     case B_LEFT:
         if (a->ccol > 0) a->ccol--;
-        else if (!a->fillmode && a->epage > 0) { a->epage--; a->ccol = PAGE - 1; a->follow = 0; }
+        else if (!a->fillmode && a->epage > 0) { a->epage--; a->ccol = psz(a) - 1; a->follow = 0; }
         break;
     case B_RIGHT:
-        if (a->ccol < PAGE - 1) a->ccol++;
+        if (a->ccol < psz(a) - 1) a->ccol++;
         else if (!a->fillmode && a->epage < a->seq[a->cur].len - 1) { a->epage++; a->ccol = 0; a->follow = 0; }
         break;
     default: break;
@@ -761,7 +799,15 @@ static void press(App *a, int b)
             }
             mark(a);
             say(a, a->fillmode ? "FILL BORRADO" : "PAGINA BORRADA");
-        } else if (!bm) toggle_step(a);
+        } else if (bm) {
+            a->tri[a->cur] = a->tri[a->cur] ? 0 : 1;
+            a->step = 0;
+            a->acc = SR * 60;
+            if (a->ccol >= psz(a)) a->ccol = psz(a) - 1;
+            page_of_cursor_valid(a);
+            mark(a);
+            say(a, a->tri[a->cur] ? "TRESILLO: 12 PASOS POR PAGINA" : "RECTO: 16 PASOS POR PAGINA");
+        } else toggle_step(a);
         break;
     case B_X:
         if (sel) {
@@ -777,7 +823,15 @@ static void press(App *a, int b)
             if (a->autofill) snprintf(m, sizeof m, "AUTOFILL CADA %d VUELTAS", a->autofill);
             else snprintf(m, sizeof m, "AUTOFILL APAGADO");
             say(a, m);
-        } else if (!bm) {
+        } else if (bm) {
+            static const int sw[] = { 50, 54, 58, 62, 66, 70, 75 };
+            int q, nx = 0;
+            for (q = 0; q < 7; q++) if (sw[q] == a->swing) nx = (q + 1) % 7;
+            a->swing = sw[nx];
+            mark(a);
+            if (a->swing == 50) say(a, "SWING APAGADO");
+            else { snprintf(m, sizeof m, "SWING %d%%", a->swing); say(a, m); }
+        } else {
             a->fillmode = !a->fillmode;
             say(a, a->fillmode ? "EDITANDO FILL (1 COMPAS)" : "EDITANDO PATRON");
         }
@@ -852,9 +906,9 @@ void app_tick(App *a, int ms)
         int b = rep[i];
         if (!a->held[b] || a->held[B_B]) continue;
         a->hold_ms[b] += ms;
-        if (a->hold_ms[b] >= 350) {
+        if (a->hold_ms[b] >= 300) {
             a->rep_ms[b] += ms;
-            while (a->rep_ms[b] >= 90) { a->rep_ms[b] -= 90; press(a, b); }
+            while (a->rep_ms[b] >= 80) { a->rep_ms[b] -= 80; press(a, b); }
         }
     }
     if (a->flash_ms > 0) { a->flash_ms -= ms; if (a->flash_ms < 0) a->flash_ms = 0; }
@@ -862,8 +916,8 @@ void app_tick(App *a, int ms)
     if (a->follow && a->playing && !a->fillmode) {
         int ps = a->step - 1;
         int p;
-        if (ps < 0) ps = a->seq[a->cur].len * PAGE - 1;
-        p = ps / PAGE;
+        if (ps < 0) ps = a->seq[a->cur].len * psz(a) - 1;
+        p = ps / psz(a);
         if (p < a->seq[a->cur].len) a->epage = p;
     }
     page_of_cursor_valid(a);
@@ -925,39 +979,68 @@ static void txtf(uint8_t *px, int x, int y, int col, const char *fmt, int v)
 #define CW 16
 #define RH 28
 
+/* tecla con bisel estilo caja de ritmos */
+static void key(uint8_t *px, int x, int y, int w, int h, int base, int hi, int lo)
+{
+    ui_rect(px, x, y, w, h, base);
+    ui_rect(px, x, y, w, 1, hi);
+    ui_rect(px, x, y, 1, h, hi);
+    ui_rect(px, x, y + h - 1, w, 1, lo);
+    ui_rect(px, x + w - 1, y, 1, h, lo);
+}
+
+static void dither(uint8_t *px, int x, int y, int w, int h, int c1, int c2)
+{
+    int xx, yy;
+    for (yy = y; yy < y + h; yy++)
+        for (xx = x; xx < x + w; xx++)
+            if (xx >= 0 && xx < W && yy >= 0 && yy < H) px[yy * W + xx] = (uint8_t)(((xx + yy) & 1) ? c1 : c2);
+}
+
 void app_render(App *a, uint8_t *px)
 {
     Seq *s = &a->seq[a->cur];
     int i, t, c;
+    int pz = psz(a), tri = a->tri[a->cur];
+    int cw = tri ? 21 : CW;                 /* 12 columnas * 21 ~ 16 columnas * 16 */
+    int grp = tri ? 3 : 4;                  /* pasos por tiempo */
     int page = a->epage;
     int ps = a->step - 1;
     int fill_on;
     char b[64];
-    if (ps < 0) ps = s->len * PAGE - 1;
-    fill_on = a->playing && (a->fillheld || (a->autofill && ps / PAGE == s->len - 1 && (a->loops % a->autofill) == a->autofill - 1));
+    static const int HI[NTRK] = { C_KICK_H, C_SNARE_H, C_HAT_H, C_PERC_H };
+    static const int LO[NTRK] = { C_KICK_L, C_SNARE_L, C_HAT_L, C_PERC_L };
+    if (ps < 0) ps = s->len * pz - 1;
+    fill_on = a->playing && (a->fillheld || (a->autofill && ps / pz == s->len - 1 && (a->loops % a->autofill) == a->autofill - 1));
     ui_clear(px, C_BG);
 
     /* cabecera */
     ui_rect(px, 0, 0, W, 14, C_PANEL);
+    dither(px, 0, 14, W, 2, C_PANEL, C_BG);
+    ui_rect(px, 0, 13, W, 1, C_EDGE);
     ui_text(px, 4, 3, "DRUMSEQ", C_TEXT);
     txtf(px, 76, 3, C_TEXT, "BPM %3d", a->bpm);
-    if (a->playing) { ui_text(px, 152, 3, "> PLAY", C_CURSOR); }
-    else ui_text(px, 152, 3, "  STOP", C_DIM);
+    if (a->playing) {
+        ui_rect(px, 146, 4, 6, 6, (a->blink_ms < 400) ? C_CURSOR : C_MUTE);
+        ui_text(px, 156, 3, "PLAY", C_CURSOR);
+    } else {
+        ui_rect(px, 146, 4, 6, 6, C_GRID);
+        ui_text(px, 156, 3, "STOP", C_DIM);
+    }
     if (fill_on) { ui_rect(px, 212, 2, 40, 10, C_SNARE); ui_text(px, 216, 3, "FILL", C_BG); }
-    snprintf(b, sizeof b, "%s", a->kitnames[a->kit]);
-    b[12] = 0;
+    snprintf(b, sizeof b, "SEQ %c", 'A' + a->cur);
     ui_text(px, W - 8 * (int)strlen(b) - 4, 3, b, C_HAT);
 
-    /* secuencias */
+    /* selector de secuencias: 8 teclas A-H */
     for (i = 0; i < NSEQ; i++) {
         int x = 6 + i * 20;
-        int any = 0;
-        int tt;
         char ch[2];
-        for (tt = 0; tt < NTRK && !any; tt++) any = row_has(a->seq[i].m[tt], a->seq[i].len * PAGE);
-        ui_rect(px, x, 19, 18, 14, i == a->cur ? C_CURSOR : C_PANEL);
-        if (i == a->queued && a->blink_ms < 400) ui_frame(px, x - 1, 18, 20, 16, C_WHITE);
+        int any = 0, tt;
         ch[0] = (char)('A' + i); ch[1] = 0;
+        if (i == a->cur) key(px, x, 19, 18, 14, C_CURSOR, C_WHITE, C_MUTE);
+        else key(px, x, 19, 18, 14, C_PANEL, C_GRID2, C_BG);
+        if (i == a->queued && a->blink_ms < 400) ui_frame(px, x - 1, 18, 20, 16, C_WHITE);
+        for (tt = 0; tt < NTRK && !any; tt++) any = row_has(a->seq[i].m[tt], a->seq[i].len * PAGE);
         ui_text(px, x + 5, 22, ch, i == a->cur ? C_BG : (any ? C_TEXT : C_DIM));
         if (any && i != a->cur) ui_rect(px, x + 7, 31, 4, 1, C_DIM);
     }
@@ -969,44 +1052,53 @@ void app_render(App *a, uint8_t *px)
     for (i = 0; i < MAXPAGE; i++) {
         int x = 6 + i * 22;
         int ok = i < s->len;
-        ui_rect(px, x, 40, 20, 12, ok ? C_PANEL : C_BG);
-        if (!ok) ui_frame(px, x, 40, 20, 12, C_GRID);
+        char n[2];
+        n[0] = (char)('1' + i); n[1] = 0;
+        if (ok) key(px, x, 40, 20, 12, (!a->fillmode && i == page) ? C_PANEL : C_BG, C_GRID2, C_BG);
+        else ui_frame(px, x, 40, 20, 12, C_GRID);
         if (ok && !a->fillmode && i == page) ui_frame(px, x, 40, 20, 12, C_CURSOR);
-        if (ok && a->playing && i == ps / PAGE && !(a->fillmode)) ui_rect(px, x + 2, 52, 16, 2, C_PLAY);
-        {
-            char n[2]; n[0] = (char)('1' + i); n[1] = 0;
-            ui_text(px, x + 6, 42, n, ok ? C_TEXT : C_GRID);
-        }
+        if (ok && a->playing && i == ps / pz && !a->fillmode) ui_rect(px, x + 2, 52, 16, 2, C_PLAY);
+        ui_text(px, x + 6, 42, n, ok ? C_TEXT : C_GRID);
     }
-    txtf(px, 186, 42, C_DIM, "LARGO %3d", s->len * PAGE);
+    txtf(px, 186, 42, C_DIM, "LARGO %3d", s->len * pz);
     ui_text(px, 266, 42, a->follow ? "SIGUE" : "FIJO", C_DIM);
 
-    /* grilla */
+    /* rejilla */
+    ui_rect(px, GX - 3, GY - 3, 16 * CW + 4, NTRK * RH + 2, C_PANEL);
+    ui_frame(px, GX - 4, GY - 4, 16 * CW + 6, NTRK * RH + 4, C_EDGE);
+    for (c = 0; c < pz; c += grp) ui_rect(px, GX + c * cw, GY - 8, 2, 3, C_DIM);   /* marcas de tiempo */
     for (t = 0; t < NTRK; t++) {
         int y = GY + t * RH;
         int col = TRKCOL[t];
-        ui_text(px, 4, y + 9, TRKNAME[t], a->mute[t] ? C_MUTE : col);
-        if (a->mute[t]) ui_text(px, 4, y + 18, "MUTE", C_MUTE);
-        for (c = 0; c < PAGE; c++) {
-            int x = GX + c * CW;
+        ui_rect(px, 0, y, 3, RH - 4, a->mute[t] ? C_MUTE : col);
+        ui_text(px, 5, y + 9, TRKNAME[t], a->mute[t] ? C_MUTE : col);
+        if (a->mute[t]) ui_text(px, 5, y + 18, "MUTE", C_MUTE);
+        for (c = 0; c < pz; c++) {
+            int x = GX + c * cw;
             int v = a->fillmode ? s->f[t][c] : s->m[t][page * PAGE + c];
-            ui_rect(px, x, y, CW - 2, RH - 4, ((c / 4) & 1) ? C_GRID2 : C_GRID);
+            int alt = (c / grp) & 1;
+            key(px, x, y, cw - 2, RH - 4, alt ? C_GRID2 : C_GRID, alt ? C_GRID2_H : C_GRID_H, alt ? C_GRID2_L : C_GRID_L);
             if (v) {
-                ui_rect(px, x, y, CW - 2, RH - 4, a->mute[t] ? C_MUTE : col);
-                if (v == 2) ui_rect(px, x + 2, y + 2, CW - 6, 4, C_ACC);
+                if (a->mute[t]) key(px, x, y, cw - 2, RH - 4, C_MUTE, C_GRID2, C_BG);
+                else key(px, x, y, cw - 2, RH - 4, col, HI[t], LO[t]);
+                if (v == 2) ui_rect(px, x + 3, y + 3, cw - 8, 4, C_ACC);
+                else ui_rect(px, x + 3, y + 3, 3, 3, HI[t]);   /* piloto encendido */
             }
         }
     }
-    if (a->playing && !a->fillmode && ps / PAGE == page) {
-        int x = GX + (ps % PAGE) * CW;
-        ui_rect(px, x, GY - 5, CW - 2, 3, C_PLAY);
-        ui_rect(px, x, GY + NTRK * RH - 1, CW - 2, 3, C_PLAY);
+    if (a->playing && !a->fillmode && ps / pz == page) {
+        int x = GX + (ps % pz) * cw;
+        ui_rect(px, x, GY - 7, cw - 2, 3, C_PLAY);
+        ui_rect(px, x, GY + NTRK * RH - 1, cw - 2, 3, C_PLAY);
     }
-    ui_frame(px, GX + a->ccol * CW - 1, GY + a->ctrk * RH - 1, CW, RH - 2, C_CURSOR);
-    ui_frame(px, GX + a->ccol * CW - 2, GY + a->ctrk * RH - 2, CW + 2, RH, C_CURSOR);
+    ui_frame(px, GX + a->ccol * cw - 1, GY + a->ctrk * RH - 1, cw, RH - 2, C_CURSOR);
+    ui_frame(px, GX + a->ccol * cw - 2, GY + a->ctrk * RH - 2, cw + 2, RH, C_CURSOR);
 
     /* estado */
-    ui_text(px, 4, 180, a->split ? "OUT: SPLIT (KICK IZQ, RESTO DER)" : "OUT: ESTEREO", C_DIM);
+    ui_text(px, 4, 180, a->split ? "OUT:SPLIT" : "OUT:ESTEREO", C_DIM);
+    if (a->swing > 50 && !tri) txtf(px, 100, 180, C_DIM, "SWING %d", a->swing);
+    else ui_text(px, 100, 180, tri ? "SWING --" : "SWING 50", C_GRID2);
+    if (tri) { ui_rect(px, 188, 178, 72, 11, C_SNARE); ui_text(px, 192, 180, "TRESILLO", C_BG); }
     if (a->flash_ms > 0) {
         int w = (int)strlen(a->flash) * 8 + 8;
         ui_rect(px, (W - w) / 2, 166, w, 12, C_PANEL);
@@ -1015,7 +1107,7 @@ void app_render(App *a, uint8_t *px)
     }
     ui_rect(px, 0, 190, W, 1, C_EDGE);
     ui_text(px, 4, 193, "A:PASO B:OIR X:FILL Y:PATRON/FILL", C_DIM);
-    ui_text(px, 4, 202, "L/R:PAGINA  START:PLAY/STOP", C_DIM);
+    ui_text(px, 4, 202, "L/R:PAG START:PLAY B+A:TRES B+Y:SWING", C_DIM);
     ui_text(px, 4, 211, "B+<>:SEQ B+^v:KIT B+LR:SKIN SEL+LR:BPM", C_DIM);
     ui_text(px, 4, 220, "SEL+^v:LARGO SEL+A:BORRAR SEL+B:MUTE", C_DIM);
     ui_text(px, 4, 229, "SEL+X:OUT SEL+Y:AUTOFILL SEL+START:FIN", C_DIM);
