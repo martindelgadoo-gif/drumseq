@@ -47,7 +47,7 @@ struct App {
     int ctrk, ccol, epage, fillmode, follow;
     int held[B_COUNT], hold_ms[B_COUNT], rep_ms[B_COUNT];
     int b_used, sel_used, fillheld;
-    int quit, dirty, dirty_ms;
+    int quit, dirty, dirty_ms, skin_req;
     int flash_ms;
     char flash[48];
     int blink_ms;
@@ -63,29 +63,34 @@ static void (*g_unlock)(void) = 0;
 #define LOCK() do { if (g_lock) g_lock(); } while (0)
 #define UNLOCK() do { if (g_unlock) g_unlock(); } while (0)
 
+static void say(App *a, const char *msg);
+int app_take_skin_req(App *a) { int r; LOCK(); r = a->skin_req; a->skin_req = 0; UNLOCK(); return r; }
+void app_say(App *a, const char *m) { LOCK(); say(a, m); UNLOCK(); }
+
 void app_set_lock(void (*lock)(void), void (*unlock)(void)) { g_lock = lock; g_unlock = unlock; }
 
 const char *BUTTON_NAMES[B_COUNT] = {
     "ARRIBA", "ABAJO", "IZQUIERDA", "DERECHA", "A", "B", "X", "Y", "L", "R", "SELECT", "START"
 };
 
-const uint8_t PALETTE[NCOLORS][3] = {
-    {14, 14, 22},    /* BG */
-    {30, 30, 48},    /* PANEL */
-    {46, 48, 70},    /* GRID */
-    {62, 64, 92},    /* GRID2 */
-    {225, 225, 235}, /* TEXT */
-    {115, 118, 150}, /* DIM */
-    {236, 72, 72},   /* KICK */
-    {242, 202, 62},  /* SNARE */
-    {72, 212, 232},  /* HAT */
-    {202, 104, 242}, /* PERC */
+/* skin por defecto: colores de la TR-909 (rojo / naranja / amarillo / crema) */
+uint8_t PALETTE[NCOLORS][3] = {
+    {20, 20, 22},    /* BG */
+    {46, 46, 50},    /* PANEL */
+    {64, 64, 69},    /* GRID */
+    {88, 88, 94},    /* GRID2 */
+    {228, 224, 212}, /* TEXT */
+    {134, 131, 124}, /* DIM */
+    {222, 44, 38},   /* KICK  (rojo) */
+    {244, 124, 28},  /* SNARE (naranja) */
+    {246, 206, 48},  /* HAT   (amarillo) */
+    {238, 234, 222}, /* PERC  (crema) */
     {255, 255, 255}, /* ACC */
-    {92, 255, 124},  /* CURSOR */
+    {255, 72, 48},   /* CURSOR (LED rojo) */
     {255, 255, 255}, /* PLAY */
-    {110, 44, 44},   /* MUTE */
+    {104, 44, 40},   /* MUTE */
     {255, 255, 255}, /* WHITE */
-    {84, 86, 116}    /* EDGE */
+    {104, 104, 110}  /* EDGE */
 };
 
 static const int TRKCOL[NTRK] = { C_KICK, C_SNARE, C_HAT, C_PERC };
@@ -784,7 +789,9 @@ static void press(App *a, int b)
             if (a->bpm < 40) a->bpm = 40;
             if (a->bpm > 300) a->bpm = 300;
             mark(a);
-        } else if (!bm && !a->fillmode) {
+        } else if (bm) {
+            a->skin_req = (b == B_R) ? 1 : -1;
+        } else if (!a->fillmode) {
             int np = a->epage + (b == B_R ? 1 : -1);
             if (np < 0) np = 0;
             if (np > a->seq[a->cur].len - 1) np = a->seq[a->cur].len - 1;
@@ -1009,7 +1016,7 @@ void app_render(App *a, uint8_t *px)
     ui_rect(px, 0, 190, W, 1, C_EDGE);
     ui_text(px, 4, 193, "A:PASO B:OIR X:FILL Y:PATRON/FILL", C_DIM);
     ui_text(px, 4, 202, "L/R:PAGINA  START:PLAY/STOP", C_DIM);
-    ui_text(px, 4, 211, "B+<>:SEQ  B+^v:KIT  SEL+<>:BPM", C_DIM);
+    ui_text(px, 4, 211, "B+<>:SEQ B+^v:KIT B+LR:SKIN SEL+LR:BPM", C_DIM);
     ui_text(px, 4, 220, "SEL+^v:LARGO SEL+A:BORRAR SEL+B:MUTE", C_DIM);
     ui_text(px, 4, 229, "SEL+X:OUT SEL+Y:AUTOFILL SEL+START:FIN", C_DIM);
 }
