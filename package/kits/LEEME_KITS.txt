@@ -1,0 +1,4 @@
+KITS PARA DRUMSEQ
+Copia cada carpeta a drumseq\kits\ en la SD.
+En la app: B + arriba/abajo cambia de kit (orden alfabetico).
+Si un kit no trae un sonido (BaileFunk no trae hat), la app usa el sintetico en esa fila.
