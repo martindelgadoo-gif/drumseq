@@ -48,6 +48,10 @@ jobs:
           cp package/DrumSeq.sh dist/DrumSeq.sh
           cp package/LEEME.txt dist/drumseq/LEEME.txt
           cp package/kits_LEEME.txt dist/drumseq/kits/LEEME.txt
+          if [ -d package/kits ]; then cp -r package/kits/. dist/drumseq/kits/; fi
+          mkdir -p dist/drumseq/skins
+          if [ -d package/skins ]; then cp -r package/skins/. dist/drumseq/skins/; fi
+          if [ -f package/skins_LEEME.txt ]; then cp package/skins_LEEME.txt dist/drumseq/skins/LEEME.txt; fi
           cd dist && zip -r ../DrumSeq-RG35XX.zip DrumSeq.sh drumseq
 
       - uses: actions/upload-artifact@v4
