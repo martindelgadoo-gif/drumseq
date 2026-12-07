@@ -13,6 +13,7 @@
 #define PAGE 16
 #define MAXSTEPS (MAXPAGE * PAGE)
 #define MAXKITS 24
+#define NSKINCOL 16   /* colores que define una skin; el resto se deriva */
 
 enum {
     B_UP, B_DOWN, B_LEFT, B_RIGHT, B_A, B_B, B_X, B_Y, B_L, B_R, B_SELECT, B_START, B_COUNT
@@ -20,10 +21,14 @@ enum {
 
 enum {
     C_BG = 0, C_PANEL, C_GRID, C_GRID2, C_TEXT, C_DIM, C_KICK, C_SNARE, C_HAT, C_PERC,
-    C_ACC, C_CURSOR, C_PLAY, C_MUTE, C_WHITE, C_EDGE, NCOLORS
+    C_ACC, C_CURSOR, C_PLAY, C_MUTE, C_WHITE, C_EDGE,
+    /* derivados (bisel de las teclas), los calcula pal_derive() */
+    C_KICK_H, C_SNARE_H, C_HAT_H, C_PERC_H, C_KICK_L, C_SNARE_L, C_HAT_L, C_PERC_L,
+    C_GRID_H, C_GRID_L, C_GRID2_H, C_GRID2_L, NCOLORS
 };
 
 extern uint8_t PALETTE[NCOLORS][3];
+void pal_derive(void);
 extern const char *BUTTON_NAMES[B_COUNT];
 
 typedef struct App App;
