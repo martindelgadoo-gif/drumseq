@@ -2,8 +2,10 @@ DRUMSEQ  -  secuenciador de drums de 4 pistas para RG35XX (GarlicOS)
 ====================================================================
 Instalar: extraer en la partición ROMS de la SD, dentro de ROMs\APPS
           (deben quedar DrumSeq.sh y la carpeta drumseq lado a lado).
-Primera vez: la app te pide apretar cada boton una vez (se guarda en keys.cfg).
-             Para repetirlo, borra keys.cfg.
+Arranca directo con botones por defecto (teclado y joystick), sin configurar.
+Si algun boton no responde: crea un archivo vacio aprender.txt en esta carpeta
+y abre la app; pide cada boton (5 s) y guarda keys.cfg. Todo lo que entra se
+anota en log.txt (lineas 'entrada N').
 
 PISTAS: bombo, caja, hat, perc. 8 secuencias (A-H). Cada una tiene de 1 a 8 paginas de 16 pasos (hasta 128).
 
