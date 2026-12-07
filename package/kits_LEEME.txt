@@ -1,0 +1,20 @@
+KITS
+====
+Cada kit es una carpeta con archivos .wav (PCM de 8, 16 o 24 bits, o float de 32; mono o estereo; cualquier frecuencia de muestreo).
+
+   kits/
+     MiKit/
+       kick.wav
+       snare.wav
+       hat.wav
+       perc.wav
+
+Como se asignan los sonidos (por el nombre del archivo, sin importar mayusculas):
+  BOMBO (fila 1): kick, bombo, bd
+  CAJA  (fila 2): snare, caja, snr, sd
+  HAT   (fila 3): hat, hh, hihat, charles
+  PERC  (fila 4): perc, clap, rim, tom, conga, cow, shaker, tamb, pc
+Si un archivo no calza con ningun nombre, ocupa la primera fila que quede libre.
+Si falta un sonido, se usa el sintetico de esa fila.
+Cada sonido se corta a 4 segundos. Mejor cortos y secos para drums.
+En la app: B + arriba/abajo cambia de kit. El primer kit ("SYNTH") es el sintetico incluido.
