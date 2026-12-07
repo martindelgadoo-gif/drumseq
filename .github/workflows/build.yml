@@ -1,0 +1,49 @@
+name: build-drumseq
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Pruebas del nucleo (PC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tests/run_tests.sh
+
+  build:
+    name: Compilar para RG35XX
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Levantar el toolchain de la RG35XX
+        run: |
+          docker run -d --name tc -v "$GITHUB_WORKSPACE":/root/workspace aveferrum/rg35xx-toolchain sleep infinity
+          echo "--- /opt ---"
+          docker exec tc bash -c 'ls /opt; ls /opt/miyoo/bin 2>/dev/null | head -30; which arm-miyoo-linux-uclibcgnueabi-gcc || true'
+
+      - name: Compilar
+        run: |
+          docker exec tc bash -c 'cd /root/workspace && make'
+          sudo chown -R "$USER":"$USER" build
+
+      - name: Revisar el binario
+        run: |
+          file build/drumseq.elf || true
+          docker exec tc bash -c 'cd /root/workspace && /opt/miyoo/bin/arm-miyoo-linux-uclibcgnueabi-readelf -d build/drumseq.elf | grep NEEDED; /opt/miyoo/bin/arm-miyoo-linux-uclibcgnueabi-readelf -A build/drumseq.elf | head -12' || true
+
+      - name: Armar el paquete
+        run: |
+          mkdir -p dist/drumseq/kits
+          cp build/drumseq.elf dist/drumseq/drumseq.elf
+          cp package/DrumSeq.sh dist/DrumSeq.sh
+          cp package/LEEME.txt dist/drumseq/LEEME.txt
+          cp package/kits_LEEME.txt dist/drumseq/kits/LEEME.txt
+          cd dist && zip -r ../DrumSeq-RG35XX.zip DrumSeq.sh drumseq
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DrumSeq-RG35XX
+          path: DrumSeq-RG35XX.zip
