@@ -50,6 +50,8 @@ struct App {
     int quit, dirty, dirty_ms, skin_req;
     int swing;               /* 50..75 (%), 50 = recto */
     int sc, sc_env, sc_att;  /* sidechain del bombo: nivel 0..3, envolvente, ataque en curso */
+    int bus, cmp_env, cmp_gain;   /* drum bus: 0 apagado, 1 suave, 2 firme; compresor de pegamento */
+    double eqz[NTRK][2][3][2];    /* estado de los filtros por pista y canal */
     uint8_t tri[NSEQ];       /* 1 = la secuencia va en tresillos (12 pasos por pagina) */
     int flash_ms;
     char flash[48];
@@ -67,6 +69,8 @@ static void (*g_unlock)(void) = 0;
 #define UNLOCK() do { if (g_unlock) g_unlock(); } while (0)
 
 static void say(App *a, const char *msg);
+int app_bus(const App *a) { return a->bus; }
+int app_sidechain(const App *a) { return a->sc; }
 int app_take_skin_req(App *a) { int r; LOCK(); r = a->skin_req; a->skin_req = 0; UNLOCK(); return r; }
 void app_say(App *a, const char *m) { LOCK(); say(a, m); UNLOCK(); }
 
@@ -98,28 +102,48 @@ uint8_t PALETTE[NCOLORS][3] = {
 
 static int lerp_up(int v, int pct) { return v + (255 - v) * pct / 100; }
 
+static int mixc(int a, int b, int pct) { return a + (b - a) * pct / 100; }
+static int lumi(const uint8_t *c) { return (c[0] * 54 + c[1] * 183 + c[2] * 19) >> 8; }
+
 void pal_derive(void)
 {
     static const int base[4] = { C_KICK, C_SNARE, C_HAT, C_PERC };
-    int i, k;
+    int i, k, n;
     for (i = 0; i < 4; i++)
         for (k = 0; k < 3; k++) {
             PALETTE[C_KICK_H + i][k] = (uint8_t)lerp_up(PALETTE[base[i]][k], 38);
             PALETTE[C_KICK_L + i][k] = (uint8_t)(PALETTE[base[i]][k] * 52 / 100);
         }
-    for (k = 0; k < 3; k++) {
+    for (k = 0; k < 3; k++) {   /* pistas 5 y 6: rotan los canales del bombo y se aclaran hasta que se lean bien */
         PALETTE[C_T5][k] = (uint8_t)lerp_up(PALETTE[C_KICK][(k + 1) % 3], 30);
         PALETTE[C_T6][k] = (uint8_t)lerp_up(PALETTE[C_KICK][(k + 2) % 3], 30);
+    }
+    for (i = 0; i < 2; i++) {   /* contraste con el fondo: fondo oscuro -> aclarar, fondo claro (YMO) -> oscurecer */
+        uint8_t *c = PALETTE[i ? C_T6 : C_T5];
+        if (lumi(PALETTE[C_BG]) < 128) { for (n = 0; n < 6 && lumi(c) < 150; n++) for (k = 0; k < 3; k++) c[k] = (uint8_t)lerp_up(c[k], 16); }
+        else { for (n = 0; n < 8 && lumi(c) > 110; n++) for (k = 0; k < 3; k++) c[k] = (uint8_t)(c[k] * 88 / 100); }
+    }
+    for (k = 0; k < 3; k++) {
         PALETTE[C_T5_H][k] = (uint8_t)lerp_up(PALETTE[C_T5][k], 38);
         PALETTE[C_T6_H][k] = (uint8_t)lerp_up(PALETTE[C_T6][k], 38);
         PALETTE[C_T5_L][k] = (uint8_t)(PALETTE[C_T5][k] * 52 / 100);
         PALETTE[C_T6_L][k] = (uint8_t)(PALETTE[C_T6][k] * 52 / 100);
-    }
-    for (k = 0; k < 3; k++) {
         PALETTE[C_GRID_H][k] = (uint8_t)lerp_up(PALETTE[C_GRID][k], 22);
         PALETTE[C_GRID_L][k] = (uint8_t)(PALETTE[C_GRID][k] * 58 / 100);
         PALETTE[C_GRID2_H][k] = (uint8_t)lerp_up(PALETTE[C_GRID2][k], 22);
         PALETTE[C_GRID2_L][k] = (uint8_t)(PALETTE[C_GRID2][k] * 58 / 100);
+        PALETTE[C_BG2][k] = (uint8_t)mixc(PALETTE[C_BG][k], PALETTE[C_PANEL][k], 55);
+        PALETTE[C_PANEL_H][k] = (uint8_t)lerp_up(PALETTE[C_PANEL][k], 9);
+    }
+    {
+        static const int tc[NTRK] = { C_KICK, C_SNARE, C_HAT, C_PERC, C_T5, C_T6 };
+        static const int lo[NTRK] = { C_KICK_L, C_SNARE_L, C_HAT_L, C_PERC_L, C_T5_L, C_T6_L };
+        for (i = 0; i < NTRK; i++)
+            for (k = 0; k < 3; k++) {
+                PALETTE[C_EMP0 + i][k] = (uint8_t)mixc(PALETTE[C_GRID][k], PALETTE[tc[i]][k], 6);
+                PALETTE[C_EMP1 + i][k] = (uint8_t)mixc(PALETTE[C_GRID2][k], PALETTE[tc[i]][k], 6);
+                PALETTE[C_MID0 + i][k] = (uint8_t)mixc(PALETTE[tc[i]][k], PALETTE[lo[i]][k], 34);
+            }
     }
 }
 
@@ -508,6 +532,64 @@ static void seq_defaults(App *a)
 
 static const int SC_DEPTH[4] = { 0, 25, 45, 65 };   /* % que baja todo menos el bombo */
 static const char *SC_NAME[4] = { "SIDECHAIN APAGADO", "SIDECHAIN LEVE", "SIDECHAIN MEDIO", "SIDECHAIN FUERTE" };
+static const char *BUS_NAME[3] = { "BUS APAGADO", "BUS SUAVE", "BUS FIRME" };
+
+/* EQ basico por pista (el bombo va limpio) y drum bus: se activan con B+SELECT */
+/* generado por tools/mkeq.py: b0 b1 b2 a1 a2 de cada seccion (Fs 44100) */
+#define EQ_MAX 3
+static const struct { int n; double c[EQ_MAX][5]; } EQ_TAB[NTRK] = {
+    { 0, { {0,0,0,0,0} } },   /* BOMBO */
+    { 3, { {0.9909737880, -1.9819475760, 0.9909737880, -1.9818661034, 0.9820290486}, {1.0029631641, -1.9675939990, 0.9655978010, -1.9675939990, 0.9685609651}, {1.0618421927, -1.2577969557, 0.4604743516, -1.2577969557, 0.5223165443} } },   /* CAJA */
+    { 2, { {0.9624396087, -1.9248792174, 0.9624396087, -1.9234679625, 0.9262904722}, {1.1441298809, -0.4622517764, 0.2294814546, -0.2734591729, 0.1848187320} } },   /* HAT */
+    { 3, { {0.9840097597, -1.9680195193, 0.9840097597, -1.9677638200, 0.9682752186}, {0.9933235707, -1.9316133151, 0.9417532808, -1.9316133151, 0.9350768515}, {1.0379915580, -1.4337950192, 0.5589197515, -1.4337950192, 0.5969113095} } },   /* PERC */
+    { 2, { {0.9761107525, -1.9522215051, 0.9761107525, -1.9516507382, 0.9527922720}, {1.0363482051, -1.7359310083, 0.7456855621, -1.7359310083, 0.7820337672} } },   /* PALMA */
+    { 3, { {0.9643808615, -1.9287617230, 0.9643808615, -1.9274926208, 0.9300308252}, {0.9578237010, -1.1766024624, 0.5103351003, -1.1766024624, 0.4681588013}, {1.1022519560, -0.3356640143, 0.2072340671, -0.2051996200, 0.1790216288} } },   /* HAT A */
+};
+
+static double eq_run(const double c[5], double *z, double x)
+{
+    double y = c[0] * x + z[0];
+    z[0] = c[1] * x - c[3] * y + z[1];
+    z[1] = c[2] * x - c[4] * y;
+    if (z[0] < 1e-12 && z[0] > -1e-12) z[0] = 0;   /* sin denormales */
+    if (z[1] < 1e-12 && z[1] > -1e-12) z[1] = 0;
+    return y;
+}
+
+static int eq_track(App *a, int t, int ch, int x)
+{
+    double v = (double)x;
+    int k;
+    for (k = 0; k < EQ_TAB[t].n; k++) v = eq_run(EQ_TAB[t].c[k], a->eqz[t][ch][k], v);
+    return (int)(v < 0 ? v - 0.5 : v + 0.5);
+}
+
+/* limitador suave: lineal hasta 20000 y luego curva racional hacia 32000 */
+static int softlim(int x)
+{
+    int ax = x < 0 ? -x : x, d, y;
+    if (ax <= 20000) return x;
+    d = ax - 20000;
+    y = 20000 + (int)(((long long)d * 12000) / (d + 12000));
+    return x < 0 ? -y : y;
+}
+
+/* compresor de pegamento: pico enlazado, ataque ~12 ms, liberacion ~160 ms, devuelve la ganancia Q16 */
+static int bus_glue(App *a, int peak)
+{
+    static const int THR[3] = { 32768, 7600, 6200 };
+    static const int RAT[3] = { 1, 2, 3 };
+    static const int MAK[3] = { 256, 276, 292 };
+    int thr = THR[a->bus], g = 65536;
+    if (peak > a->cmp_env) a->cmp_env += (int)(((long long)(peak - a->cmp_env) * 65536 / (SR * 12 / 1000)) >> 16);
+    else a->cmp_env = (int)(((long long)a->cmp_env * ekoef(SR * 160 / 1000)) >> 16);
+    if (a->cmp_env > thr) {
+        int out = thr + (a->cmp_env - thr) / RAT[a->bus];
+        g = (int)(((long long)out << 16) / a->cmp_env);
+    }
+    a->cmp_gain = (int)(((long long)g * MAK[a->bus]) >> 8);
+    return a->cmp_gain;
+}
 
 static const char MAGIC[4] = { 'D', 'S', 'Q', '3' };
 static const char MAGIC2[4] = { 'D', 'S', 'Q', '2' };   /* formato anterior: 4 pistas */
@@ -541,6 +623,7 @@ void app_save(App *a)
     fputc(a->swing, f);
     fwrite(a->tri, 1, NSEQ, f);
     fputc(a->sc, f);
+    fputc(a->bus, f);
     fclose(f);
     a->dirty = 0;
 }
@@ -588,6 +671,8 @@ static void load_song(App *a, char *kitname)
             for (q = 0; q < NSEQ; q++) a->tri[q] = tr[q] ? 1 : 0;
             sc = fgetc(f);
             if (sc >= 0 && sc <= 3) a->sc = sc;
+            sc = fgetc(f);
+            if (sc >= 0 && sc <= 2) a->bus = sc;
         }
     }
     fclose(f);
@@ -616,6 +701,8 @@ App *app_new(const char *dir)
     a->bpm = 120;
     a->swing = 50;
     a->sc = 1;               /* sidechain leve por defecto */
+    a->bus = 1;              /* drum bus suave por defecto */
+    a->cmp_gain = 65536;
     pal_derive();
     a->queued = -1;
     a->follow = 1;
@@ -721,6 +808,7 @@ void app_audio(App *a, int16_t *out, int frames)
                 int g = (t == 0) ? 256 : (256 * (100 - duck)) / 100;
                 int sl = (v->d[2 * v->pos] * v->vol >> 8) * g >> 8;
                 int sr = (v->d[2 * v->pos + 1] * v->vol >> 8) * g >> 8;
+                if (a->bus) { sl = eq_track(a, t, 0, sl); sr = eq_track(a, t, 1, sr); }
                 if (a->split) {
                     int m = (sl + sr) / 2;
                     if (t == 0) l += m; else r += m;
@@ -728,10 +816,24 @@ void app_audio(App *a, int16_t *out, int frames)
                     l += sl; r += sr;
                 }
                 if (++v->pos >= v->n) v->on = 0;
+            } else if (a->bus && t > 0) {                      /* deja caer el estado de los filtros */
+                (void)eq_track(a, t, 0, 0); (void)eq_track(a, t, 1, 0);
             }
         }
         l = (l * 176) >> 8;
         r = (r * 176) >> 8;
+        if (a->bus) {
+            int pk, gn;
+            if (a->split) { pk = r < 0 ? -r : r; } else {
+                int al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
+                pk = al > ar ? al : ar;
+            }
+            gn = bus_glue(a, pk);
+            if (a->split) r = (int)(((long long)r * gn) >> 16);          /* el bombo (izq) queda limpio */
+            else { l = (int)(((long long)l * gn) >> 16); r = (int)(((long long)r * gn) >> 16); }
+            l = softlim(l);
+            r = softlim(r);
+        }
         out[2 * i] = clamp16(l);
         out[2 * i + 1] = clamp16(r);
     }
@@ -841,7 +943,14 @@ static void press(App *a, int b)
     if (sel) a->sel_used = 1;
     if (bm) a->b_used = 1;
     switch (b) {
-    case B_SELECT: a->sel_used = 0; break;
+    case B_SELECT:
+        a->sel_used = 0;
+        if (bm) {
+            a->bus = (a->bus + 1) % 3;
+            mark(a);
+            say(a, BUS_NAME[a->bus]);
+        }
+        break;
     case B_B:
         if (sel) {
             a->mute[a->ctrk] = !a->mute[a->ctrk];
@@ -1045,25 +1154,53 @@ static void txtf(uint8_t *px, int x, int y, int col, const char *fmt, int v)
 #define GX 52
 #define GY 60
 #define CW 16
-#define RH 19
+#define RH 18
 #define CH (RH - 3)   /* alto de celda */
+#define SY 171        /* barra de estado */
+
+static void px_set(uint8_t *px, int x, int y, int col)
+{
+    if (x >= 0 && x < W && y >= 0 && y < H) px[y * W + x] = (uint8_t)col;
+}
+
+/* esquinas redondeadas: pinta los 4 pixeles de las esquinas con el color de fondo */
+static void round4(uint8_t *px, int x, int y, int w, int h, int bg)
+{
+    px_set(px, x, y, bg); px_set(px, x + w - 1, y, bg);
+    px_set(px, x, y + h - 1, bg); px_set(px, x + w - 1, y + h - 1, bg);
+}
+
+/* panel suave: relleno, filo de luz arriba, esquinas redondeadas */
+static void soft(uint8_t *px, int x, int y, int w, int h, int base, int hi, int bg)
+{
+    ui_rect(px, x, y, w, h, base);
+    if (hi >= 0) ui_rect(px, x + 1, y, w - 2, 1, hi);
+    round4(px, x, y, w, h, bg);
+}
+
+/* celda con degradado: mitad superior color pleno, inferior tono medio, brillo fino arriba */
+static void gcell(uint8_t *px, int x, int y, int w, int h, int top, int mid, int hi, int bg)
+{
+    ui_rect(px, x, y, w, h, top);
+    ui_rect(px, x, y + h / 2 + 1, w, h - h / 2 - 1, mid);
+    ui_rect(px, x + 1, y, w - 2, 1, hi);
+    round4(px, x, y, w, h, bg);
+}
+
+static void rframe(uint8_t *px, int x, int y, int w, int h, int col, int bg)
+{
+    ui_frame(px, x, y, w, h, col);
+    round4(px, x, y, w, h, bg);
+}
 
 /* tecla con bisel estilo caja de ritmos */
-static void key(uint8_t *px, int x, int y, int w, int h, int base, int hi, int lo)
+__attribute__((unused)) static void key(uint8_t *px, int x, int y, int w, int h, int base, int hi, int lo)
 {
     ui_rect(px, x, y, w, h, base);
     ui_rect(px, x, y, w, 1, hi);
     ui_rect(px, x, y, 1, h, hi);
     ui_rect(px, x, y + h - 1, w, 1, lo);
     ui_rect(px, x + w - 1, y, 1, h, lo);
-}
-
-static void dither(uint8_t *px, int x, int y, int w, int h, int c1, int c2)
-{
-    int xx, yy;
-    for (yy = y; yy < y + h; yy++)
-        for (xx = x; xx < x + w; xx++)
-            if (xx >= 0 && xx < W && yy >= 0 && yy < H) px[yy * W + xx] = (uint8_t)(((xx + yy) & 1) ? c1 : c2);
 }
 
 void app_render(App *a, uint8_t *px)
@@ -1077,135 +1214,137 @@ void app_render(App *a, uint8_t *px)
     int ps = a->step - 1;
     int fill_on, gw = 16 * CW;
     char b[64];
+    int pcol = (a->playing && !a->fillmode && ps / pz == page) ? ps % pz : -1;   /* columna del cabezal */
     static const int HI[NTRK] = { C_KICK_H, C_SNARE_H, C_HAT_H, C_PERC_H, C_T5_H, C_T6_H };
     static const int LO[NTRK] = { C_KICK_L, C_SNARE_L, C_HAT_L, C_PERC_L, C_T5_L, C_T6_L };
     if (ps < 0) ps = s->len * pz - 1;
+    pcol = (a->playing && !a->fillmode && ps / pz == page) ? ps % pz : -1;
     fill_on = a->playing && (a->fillheld || (a->autofill && ps / pz == s->len - 1 && (a->loops % a->autofill) == a->autofill - 1));
     ui_clear(px, C_BG);
 
-    /* ---- cabecera: barra de cristal con filo de acento ---- */
-    ui_rect(px, 0, 0, W, 15, C_PANEL);
-    dither(px, 0, 15, W, 2, C_PANEL, C_BG);
-    ui_rect(px, 0, 14, W, 1, C_EDGE);
-    ui_rect(px, 0, 0, W, 1, C_GRID2_H);
-    ui_rect(px, 0, 0, 3, 15, C_CURSOR);                       /* riel de acento */
+    /* ---- cabecera: barra suave con sombra ---- */
+    ui_rect(px, 0, 0, W, 14, C_PANEL);
+    ui_rect(px, 0, 0, W, 1, C_PANEL_H);
+    ui_rect(px, 0, 14, W, 1, C_GRID);
+    ui_rect(px, 0, 15, W, 2, C_BG2);
+    ui_rect(px, 0, 0, 2, 14, C_CURSOR);                        /* riel de acento */
     ui_text(px, 8, 3, "DRUM", C_TEXT);
     ui_text(px, 40, 3, "SEQ", C_CURSOR);
-    ui_rect(px, 70, 3, 1, 9, C_EDGE);
+    ui_rect(px, 70, 3, 1, 8, C_GRID2);
     txtf(px, 76, 3, C_TEXT, "%3d", a->bpm);
     ui_text(px, 102, 3, "BPM", C_DIM);
-    ui_rect(px, 134, 3, 1, 9, C_EDGE);
+    ui_rect(px, 134, 3, 1, 8, C_GRID2);
     if (a->playing) {
         int on = a->blink_ms < 400;
-        key(px, 140, 3, 9, 9, on ? C_PLAY : C_MUTE, on ? C_WHITE : C_GRID2, C_BG);
+        soft(px, 140, 3, 9, 9, on ? C_PLAY : C_MUTE, -1, C_PANEL);
         ui_text(px, 154, 3, "REPRO", C_PLAY);
     } else {
-        key(px, 140, 3, 9, 9, C_GRID, C_GRID_H, C_BG);
+        soft(px, 140, 3, 9, 9, C_GRID, C_GRID_H, C_PANEL);
         ui_text(px, 154, 3, "PARADO", C_DIM);
     }
-    if (fill_on) { key(px, 212, 2, 56, 11, C_SNARE, C_SNARE_H, C_SNARE_L); ui_text(px, 216, 3, "RELLENO", C_BG); }
+    if (fill_on) { soft(px, 212, 2, 56, 11, C_SNARE, C_SNARE_H, C_PANEL); ui_text(px, 216, 3, "RELLENO", C_BG); }
     snprintf(b, sizeof b, "SEC %c", 'A' + a->cur);
     ui_text(px, W - 8 * (int)strlen(b) - 6, 3, b, C_HAT);
 
-    /* ---- selector de secuencias A-H: teclas de cristal ---- */
+    /* ---- selector de secuencias A-H ---- */
     for (i = 0; i < NSEQ; i++) {
         int x = 8 + i * 22;
         char ch[2];
         int any = 0, tt;
         ch[0] = (char)('A' + i); ch[1] = 0;
-        if (i == a->cur) {
-            key(px, x, 21, 20, 15, C_CURSOR, C_WHITE, C_MUTE);
-            ui_rect(px, x + 1, 22, 18, 1, C_WHITE);
-        } else key(px, x, 21, 20, 15, C_PANEL, C_GRID2_H, C_BG);
-        if (i == a->queued && a->blink_ms < 400) ui_frame(px, x - 1, 20, 22, 17, C_WHITE);
+        if (i == a->cur) soft(px, x, 21, 20, 15, C_CURSOR, C_WHITE, C_BG);
+        else soft(px, x, 21, 20, 15, C_PANEL, C_PANEL_H, C_BG);
+        if (i == a->queued && a->blink_ms < 400) { rframe(px, x - 1, 20, 22, 17, C_WHITE, C_BG); }
         for (tt = 0; tt < NTRK && !any; tt++) any = row_has(a->seq[i].m[tt], a->seq[i].len * PAGE);
         ui_text(px, x + 6, 25, ch, i == a->cur ? C_BG : (any ? C_TEXT : C_DIM));
-        if (any && i != a->cur) ui_rect(px, x + 7, 33, 6, 1, C_CURSOR);   /* LED: tiene datos */
+        if (any && i != a->cur) ui_rect(px, x + 8, 33, 4, 1, C_CURSOR);   /* LED: tiene datos */
     }
-    ui_rect(px, 186, 21, 1, 15, C_EDGE);
+    ui_rect(px, 186, 22, 1, 13, C_GRID);
     ui_text(px, 192, 21, a->fillmode ? "RELLENO" : "PATRON", a->fillmode ? C_SNARE : C_TEXT);
     if (a->autofill) txtf(px, 192, 30, C_DIM, "AUTO x%d", a->autofill);
     else ui_text(px, 192, 30, "AUTO --", C_GRID2);
 
-    /* ---- paginas: segmentos con indicador de reproduccion ---- */
+    /* ---- paginas ---- */
     for (i = 0; i < MAXPAGE; i++) {
         int x = 8 + i * 22;
         int ok = i < s->len;
+        int act = ok && !a->fillmode && i == page;
         char n[2];
         n[0] = (char)('1' + i); n[1] = 0;
-        if (ok) key(px, x, 42, 20, 12, (!a->fillmode && i == page) ? C_PANEL : C_BG, C_GRID2_H, C_BG);
-        else dither(px, x, 42, 20, 12, C_BG, C_GRID);
-        if (ok && !a->fillmode && i == page) ui_frame(px, x, 42, 20, 12, C_CURSOR);
-        if (ok && a->playing && i == ps / pz && !a->fillmode) ui_rect(px, x + 2, 51, 16, 2, C_PLAY);
-        ui_text(px, x + 6, 44, n, ok ? ((i == page && !a->fillmode) ? C_CURSOR : C_TEXT) : C_GRID);
+        if (ok) soft(px, x, 42, 20, 12, act ? C_PANEL : C_BG2, act ? C_PANEL_H : -1, C_BG);
+        else rframe(px, x, 42, 20, 12, C_BG2, C_BG);
+        if (act) ui_rect(px, x + 3, 53, 14, 1, C_CURSOR);
+        if (ok && a->playing && i == ps / pz && !a->fillmode) ui_rect(px, x + 3, 51, 14, 1, C_PLAY);
+        ui_text(px, x + 6, 44, n, ok ? (act ? C_CURSOR : C_TEXT) : C_GRID);
     }
-    ui_rect(px, 186, 42, 1, 12, C_EDGE);
+    ui_rect(px, 186, 43, 1, 10, C_GRID);
     txtf(px, 192, 42, C_DIM, "PASOS %3d", s->len * pz);
     ui_text(px, 266, 42, a->follow ? "SIGUE" : "FIJO", a->follow ? C_CURSOR : C_DIM);
 
-    /* ---- rejilla: marco doble + cristal ---- */
-    ui_rect(px, GX - 4, GY - 4, gw + 6, NTRK * RH + 3, C_PANEL);
-    ui_frame(px, GX - 5, GY - 5, gw + 8, NTRK * RH + 5, C_EDGE);
-    ui_rect(px, GX - 5, GY - 5, gw + 8, 1, C_GRID2_H);
-    for (c = 0; c < pz; c += grp) ui_rect(px, GX + c * cw, GY - 8, 2, 3, C_DIM);   /* marcas de tiempo */
+    /* ---- rejilla ---- */
+    soft(px, GX - 4, GY - 4, gw + 8, NTRK * RH + 3, C_PANEL, C_PANEL_H, C_BG);
+    rframe(px, GX - 5, GY - 5, gw + 10, NTRK * RH + 5, C_GRID, C_BG);
+    for (c = 0; c < pz; c += grp) ui_rect(px, GX + c * cw, GY - 8, 2, 2, C_GRID2);   /* marcas de tiempo */
     for (t = 0; t < NTRK; t++) {
         int y = GY + t * RH;
         int col = TRKCOL[t];
-        /* etiqueta de pista con riel */
-        ui_rect(px, 0, y, 4, CH, a->mute[t] ? C_MUTE : col);
-        ui_rect(px, 4, y, 1, CH, a->mute[t] ? C_BG : LO[t]);
-        ui_text(px, 6, y + 4, TRKNAME[t], a->mute[t] ? C_MUTE : col);
-        if (a->mute[t]) ui_rect(px, 6, y + 7, 8 * (int)strlen(TRKNAME[t]), 1, C_MUTE);   /* tachado */
+        int mu = a->mute[t];
+        /* etiqueta de pista con riel suave */
+        soft(px, 0, y, 4, CH, mu ? C_MUTE : col, -1, C_BG);
+        ui_text(px, 6, y + 4, TRKNAME[t], mu ? C_MUTE : col);
+        if (mu) ui_rect(px, 6, y + 7, 8 * (int)strlen(TRKNAME[t]), 1, C_MUTE);   /* tachado */
         for (c = 0; c < pz; c++) {
             int x = GX + c * cw;
             int v = a->fillmode ? s->f[t][c] : s->m[t][page * PAGE + c];
             int alt = (c / grp) & 1;
-            key(px, x, y, cw - 2, CH, alt ? C_GRID2 : C_GRID, alt ? C_GRID2_H : C_GRID_H, alt ? C_GRID2_L : C_GRID_L);
-            if (v) {
-                if (a->mute[t]) key(px, x, y, cw - 2, CH, C_MUTE, C_GRID2, C_BG);
-                else {
-                    key(px, x, y, cw - 2, CH, col, HI[t], LO[t]);
-                    ui_rect(px, x + 1, y + 1, cw - 4, 1, C_WHITE);            /* brillo superior */
-                }
-                if (v == 2) ui_rect(px, x + 3, y + 4, cw - 8, 6, C_ACC);     /* acento */
-                else ui_rect(px, x + 3, y + 5, cw - 8, 2, HI[t]);
+            int here = (c == pcol);
+            if (!v) {
+                soft(px, x, y, cw - 2, CH, here ? C_GRID2_H : (alt ? C_EMP1 + t : C_EMP0 + t), -1, C_PANEL);
+            } else if (mu) {
+                soft(px, x, y, cw - 2, CH, C_MUTE, -1, C_PANEL);
+            } else {
+                gcell(px, x, y, cw - 2, CH, col, C_MID0 + t, here ? C_WHITE : HI[t], C_PANEL);
+                if (v == 2) { ui_rect(px, x + 4, y + 5, cw - 10, 5, C_ACC); round4(px, x + 4, y + 5, cw - 10, 5, col); }
+                else ui_rect(px, x + 4, y + 6, cw - 10, 2, here ? C_WHITE : HI[t]);
             }
+            (void)LO;
         }
     }
-    /* cabezal: contorno sobre la columna en todas las pistas */
-    if (a->playing && !a->fillmode && ps / pz == page) {
-        int x = GX + (ps % pz) * cw;
-        for (t = 0; t < NTRK; t++) ui_frame(px, x, GY + t * RH, cw - 2, CH, C_PLAY);
-        ui_rect(px, x, GY - 8, cw - 2, 3, C_PLAY);
-        ui_rect(px, x, GY + NTRK * RH - 1, cw - 2, 3, C_PLAY);
+    /* cabezal: marcas suaves arriba y abajo de la columna */
+    if (pcol >= 0) {
+        int x = GX + pcol * cw;
+        ui_rect(px, x + 2, GY - 6, cw - 6, 2, C_PLAY);
+        ui_rect(px, x + 2, GY + NTRK * RH - 2, cw - 6, 2, C_PLAY);
     }
+    rframe(px, GX + a->ccol * cw - 2, GY + a->ctrk * RH - 2, cw + 2, CH + 4, C_CURSOR, C_PANEL);
     ui_frame(px, GX + a->ccol * cw - 1, GY + a->ctrk * RH - 1, cw, CH + 2, C_CURSOR);
-    ui_frame(px, GX + a->ccol * cw - 2, GY + a->ctrk * RH - 2, cw + 2, CH + 4, C_CURSOR);
 
     /* ---- barra de estado ---- */
-    ui_rect(px, 0, 177, W, 12, C_PANEL);
-    ui_rect(px, 0, 177, W, 1, C_EDGE);
-    ui_text(px, 6, 180, a->split ? "SALIDA SPLIT" : "SALIDA ESTEREO", C_DIM);
-    if (a->swing > 50 && !tri) txtf(px, 130, 180, C_TEXT, "SWING %d", a->swing);
-    else ui_text(px, 130, 180, "SWING --", C_GRID2);
-    ui_text(px, 284, 180, "SIDE", a->sc == 0 ? C_GRID2 : (a->sc == 1 ? C_DIM : (a->sc == 2 ? C_TEXT : C_CURSOR)));
-    if (tri) { key(px, 198, 178, 76, 10, C_SNARE, C_SNARE_H, C_SNARE_L); ui_text(px, 202, 180, "TRESILLO", C_BG); }
+    ui_rect(px, 0, SY, W, 12, C_PANEL);
+    ui_rect(px, 0, SY, W, 1, C_GRID);
+    ui_text(px, 6, SY + 2, a->split ? "SPLIT" : "ESTEREO", C_DIM);
+    if (a->swing > 50 && !tri) txtf(px, 70, SY + 2, C_TEXT, "SWING %d", a->swing);
+    else ui_text(px, 70, SY + 2, "SWING --", C_GRID2);
+    if (tri) { soft(px, 142, SY + 1, 76, 10, C_SNARE, C_SNARE_H, C_PANEL); ui_text(px, 146, SY + 2, "TRESILLO", C_BG); }
+    ui_text(px, 228, SY + 2, "BUS", a->bus == 0 ? C_GRID2 : (a->bus == 1 ? C_TEXT : C_CURSOR));
+    ui_text(px, 260, SY + 2, "SIDE", a->sc == 0 ? C_GRID2 : (a->sc == 1 ? C_DIM : (a->sc == 2 ? C_TEXT : C_CURSOR)));
     if (a->flash_ms > 0) {
         int w = (int)strlen(a->flash) * 8 + 12;
         if (w > W - 4) w = W - 4;
-        ui_rect(px, 0, 178, W, 10, C_PANEL);
-        ui_frame(px, (W - w) / 2, 177, w, 12, C_CURSOR);
-        ui_rect(px, (W - w) / 2 + 1, 178, w - 2, 10, C_PANEL);
-        ui_text(px, (W - w) / 2 + 6, 179, a->flash, C_TEXT);
+        ui_rect(px, 0, SY + 1, W, 11, C_PANEL);
+        soft(px, (W - w) / 2, SY + 1, w, 11, C_BG2, -1, C_PANEL);
+        rframe(px, (W - w) / 2, SY + 1, w, 11, C_CURSOR, C_PANEL);
+        ui_text(px, (W - w) / 2 + 6, SY + 2, a->flash, C_TEXT);
     }
 
     /* ---- ayuda ---- */
-    ui_rect(px, 0, 189, W, 1, C_EDGE);
-    ui_text(px, 6, 193, "A:PASO B:OIR X:RELLENO Y:PATRON/RELL", C_DIM);
-    ui_text(px, 6, 202, "L/R:PAG START:PLAY B+A:TRES B+Y:SWING", C_DIM);
-    ui_text(px, 6, 211, "B+<>:SEC B+^v:KIT B+LR:SKIN SEL+LR:BPM", C_DIM);
-    ui_text(px, 6, 220, "SEL+^v:LARGO SEL+A:BORRAR SEL+B:MUDO", C_DIM);
-    ui_text(px, 6, 229, "SEL+X:SALIDA SEL+Y:AUTO SEL+START:FIN", C_DIM);
+    ui_rect(px, 0, SY + 12, W, 1, C_GRID);
+    ui_text(px, 6, 186, "A:PASO B:OIR X:RELLENO Y:PATRON/RELL", C_DIM);
+    ui_text(px, 6, 195, "L/R:PAG START:PLAY B+A:TRES B+Y:SWING", C_DIM);
+    ui_text(px, 6, 204, "B+<>:SEC B+^v:KIT B+LR:SKIN SEL+LR:BPM", C_DIM);
+    ui_text(px, 6, 213, "B+START:SIDE B+SEL:BUS SEL+^v:LARGO", C_DIM);
+    ui_text(px, 6, 222, "SEL+A:BORRAR SEL+B:MUDO SEL+X:SALIDA", C_DIM);
+    ui_text(px, 6, 231, "SEL+Y:AUTO SEL+START:FIN", C_DIM);
 }
 
 /* ------------------------------------------------------------------ */
