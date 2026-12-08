@@ -72,5 +72,6 @@ int app_dbg_ntrig(App *a);
 long app_dbg_trig_frame(App *a, int i);
 int app_dbg_trig_trk(App *a, int i);
 void app_dbg_clear(App *a);
+void app_dbg_demo(App *a);   /* carga el patron demo (la app arranca vacia) */
 
 #endif
