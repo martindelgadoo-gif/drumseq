@@ -25,7 +25,12 @@ enum {
     /* derivados (bisel de las teclas), los calcula pal_derive() */
     C_KICK_H, C_SNARE_H, C_HAT_H, C_PERC_H, C_KICK_L, C_SNARE_L, C_HAT_L, C_PERC_L,
     C_GRID_H, C_GRID_L, C_GRID2_H, C_GRID2_L,
-    C_T5, C_T6, C_T5_H, C_T6_H, C_T5_L, C_T6_L, NCOLORS
+    C_T5, C_T6, C_T5_H, C_T6_H, C_T5_L, C_T6_L,
+    C_BG2, C_PANEL_H,
+    C_EMP0,                 /* 6 celdas vacias con un toque del color de la pista */
+    C_EMP1 = C_EMP0 + 6,    /* 6 idem, grupo alterno */
+    C_MID0 = C_EMP1 + 6,    /* 6 tonos medios para el degradado de las celdas */
+    NCOLORS = C_MID0 + 6
 };
 
 extern uint8_t PALETTE[NCOLORS][3];
@@ -33,6 +38,8 @@ void pal_derive(void);
 extern const char *BUTTON_NAMES[B_COUNT];
 
 typedef struct App App;
+int app_bus(const App *a);   /* drum bus: 0 apagado, 1 suave, 2 firme */
+int app_sidechain(const App *a);   /* sidechain: 0..3 */
 
 /* dir: carpeta de la app (kits/, song.dat). */
 App *app_new(const char *dir);
