@@ -495,6 +495,7 @@ int main(int argc, char **argv)
     SDL_ShowCursor(0);
     SDL_EnableKeyRepeat(0, 0);
     g_scr = scr;
+    pal_derive();                       /* los colores derivados (bisel, pistas 5 y 6) antes de guardar y pintar */
     memcpy(defpal, PALETTE, sizeof defpal);
     paint_pal();
 
