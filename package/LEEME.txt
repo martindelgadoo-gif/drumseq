@@ -1,4 +1,4 @@
-DRUMSEQ  -  secuenciador de drums de 4 pistas para RG35XX (GarlicOS)
+DRUMSEQ  -  secuenciador de drums de 6 pistas para RG35XX (GarlicOS)
 ====================================================================
 Instalar: extraer en la partición ROMS de la SD, dentro de ROMs\APPS
           (deben quedar DrumSeq.sh y la carpeta drumseq lado a lado).
@@ -8,7 +8,7 @@ Si algun boton no responde: crea un archivo vacio aprender.txt en esta carpeta
 y abre la app; pide cada boton (5 s) y guarda keys.cfg. Todo lo que entra se
 anota en log.txt (lineas 'entrada N').
 
-PISTAS: bombo, caja, hat, perc. 8 secuencias (A-H). Cada una tiene de 1 a 8 paginas de 16 pasos (hasta 128).
+PISTAS: bombo, caja, hat, perc, palma (clap) y hat abierto (HAT A). 8 secuencias (A-H). Cada una tiene de 1 a 8 paginas de 16 pasos (hasta 128).
 
 CONTROLES
   Cruz           mover el cursor (al pasar el borde cambia de pagina)
@@ -30,6 +30,15 @@ CONTROLES
   SELECT + X     salida SPLIT: bombo solo por izquierda, resto por derecha (para sidechain en Ableton)
   SELECT + Y     autofill: apagado / cada 2 / 4 / 8 vueltas (suena en la ultima pagina)
   SELECT + START guardar y salir
+
+SONIDO
+  B + START      SIDECHAIN del bombo: apagado / leve / medio / fuerte (viene en leve). Agacha todas las pistas
+                 menos el bombo cada vez que entra. En pantalla: SIDE (mas brillante = mas fuerte).
+  B + SELECT     DRUM BUS: apagado / suave / firme (viene en suave). EQ basico en caja, hat, perc, palma y
+                 hat abierto (corta graves que sobran, un poco de presencia y aire), compresor de pegamento
+                 y limitador suave. El bombo no se toca. En pantalla: BUS.
+  Con la salida SPLIT el bombo sale limpio por la izquierda y el bus solo trabaja sobre el resto (derecha).
+Sidechain y bus se guardan en song.dat.
 
 Control: si un boton se queda "pegado", el programa lo suelta solo a los 250 ms (revisa el estado real).
 Todo se guarda solo en song.dat (al parar, cada pocos segundos tras editar y al salir).
