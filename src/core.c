@@ -46,7 +46,7 @@ struct App {
 
     int ctrk, ccol, epage, fillmode, follow;
     int held[B_COUNT], hold_ms[B_COUNT], rep_ms[B_COUNT];
-    int b_used, sel_used, fillheld;
+    int b_used, sel_used, fillheld, clr_ms;
     int quit, dirty, dirty_ms, skin_req;
     int swing;               /* 50..75 (%), 50 = recto */
     int sc, sc_env, sc_att;  /* sidechain del bombo: nivel 0..3, envolvente, ataque en curso */
@@ -497,9 +497,17 @@ static void change_kit(App *a, int idx)
 
 static void seq_defaults(App *a)
 {
-    int s, i;
-    memset(a->seq, 0, sizeof a->seq);
+    int s;
+    memset(a->seq, 0, sizeof a->seq);      /* todo vacio: 1 compas (1 pagina) por secuencia */
     for (s = 0; s < NSEQ; s++) a->seq[s].len = 1;
+}
+
+/* patron de demostracion: solo para pruebas (la app arranca vacia) */
+static void seq_demo(App *a)
+{
+    int i;
+    memset(a->seq, 0, sizeof a->seq);
+    { int s; for (s = 0; s < NSEQ; s++) a->seq[s].len = 1; }
     /* A: dos paginas */
     a->seq[0].len = 2;
     {
@@ -682,7 +690,7 @@ static void load_song(App *a, char *kitname)
     memcpy(a->seq, tmp, sizeof tmp);
     if (bpm >= 40 && bpm <= 300) a->bpm = bpm;
     if (cur >= 0 && cur < NSEQ) a->cur = cur;
-    if (af == 0 || af == 2 || af == 4 || af == 8) a->autofill = af;
+    (void)af;   /* el autorelleno siempre arranca apagado */
     a->split = sp ? 1 : 0;
     for (t = 0; t < NTRK; t++) a->mute[t] = mu[t] ? 1 : 0;
 }
@@ -879,11 +887,19 @@ static void set_len(App *a, int delta)
     char m[48];
     if (n < 1) n = 1;
     if (n > MAXPAGE) n = MAXPAGE;
+    if (n > s->len) {   /* al extender: la pagina nueva copia la anterior si esta vacia */
+        int p, t;
+        for (p = s->len; p < n; p++) {
+            int has = 0;
+            for (t = 0; t < NTRK; t++) if (row_has(&s->m[t][p * PAGE], PAGE)) has = 1;
+            if (!has) for (t = 0; t < NTRK; t++) memcpy(&s->m[t][p * PAGE], &s->m[t][(p - 1) * PAGE], PAGE);
+        }
+    }
     s->len = (uint8_t)n;
     if (a->step >= n * psz(a)) a->step = 0;
     page_of_cursor_valid(a);
     mark(a);
-    snprintf(m, sizeof m, "LARGO %d PASOS", n * psz(a));
+    snprintf(m, sizeof m, n == 1 ? "LARGO 1 COMPAS (%d PASOS)" : "LARGO %d PASOS", n == 1 ? psz(a) : n * psz(a));
     say(a, m);
 }
 
@@ -965,13 +981,22 @@ static void press(App *a, int b)
     case B_A:
         if (sel) {
             Seq *s = &a->seq[a->cur];
-            if (a->fillmode) memset(s->f, 0, sizeof s->f);
-            else {
-                int t, p = page_of_cursor_valid(a);
-                for (t = 0; t < NTRK; t++) memset(&s->m[t][p * PAGE], 0, PAGE);
+            if (a->clr_ms > 0) {   /* segunda vez seguida: borra toda la secuencia y vuelve a 1 compas */
+                memset(s->m, 0, sizeof s->m);
+                memset(s->f, 0, sizeof s->f);
+                s->len = 1; a->epage = 0; a->ccol = 0; a->step = 0; a->clr_ms = 0;
+                mark(a);
+                say(a, "SECUENCIA BORRADA (1 COMPAS)");
+            } else {
+                if (a->fillmode) memset(s->f, 0, sizeof s->f);
+                else {
+                    int t, p = page_of_cursor_valid(a);
+                    for (t = 0; t < NTRK; t++) memset(&s->m[t][p * PAGE], 0, PAGE);
+                }
+                a->clr_ms = 1500;
+                mark(a);
+                say(a, a->fillmode ? "RELLENO BORRADO (OTRA VEZ: TODA LA SEC)" : "PAGINA BORRADA (OTRA VEZ: TODA LA SEC)");
             }
-            mark(a);
-            say(a, a->fillmode ? "RELLENO BORRADO" : "PAGINA BORRADA");
         } else if (bm) {
             a->tri[a->cur] = a->tri[a->cur] ? 0 : 1;
             a->step = 0;
@@ -1079,6 +1104,8 @@ void app_tick(App *a, int ms)
     static const int rep[] = { B_UP, B_DOWN, B_LEFT, B_RIGHT, B_L, B_R };
     int i;
     LOCK();
+    if (a->clr_ms > 0) a->clr_ms -= ms;
+    if (a->fillheld && !a->held[B_X]) a->fillheld = 0;   /* el relleno solo suena mientras X esta apretado de verdad */
     for (i = 0; i < 6; i++) {
         int b = rep[i];
         if (!a->held[b] || a->held[B_B]) continue;
@@ -1360,4 +1387,5 @@ int app_dbg_sample_len(App *a, int trk) { return a->smp[trk].n; }
 int app_dbg_ntrig(App *a) { return a->dbg_n; }
 long app_dbg_trig_frame(App *a, int i) { return a->dbg_t[i]; }
 int app_dbg_trig_trk(App *a, int i) { return a->dbg_trk[i]; }
+void app_dbg_demo(App *a) { seq_demo(a); }
 void app_dbg_clear(App *a) { a->dbg_n = 0; a->dbg_frame = 0; }
