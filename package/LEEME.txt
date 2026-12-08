@@ -8,6 +8,7 @@ Si algun boton no responde: crea un archivo vacio aprender.txt en esta carpeta
 y abre la app; pide cada boton (5 s) y guarda keys.cfg. Todo lo que entra se
 anota en log.txt (lineas 'entrada N').
 
+Todas las secuencias arrancan vacias, de 1 compas.
 PISTAS: bombo, caja, hat, perc, palma (clap) y hat abierto (HAT A). 8 secuencias (A-H). Cada una tiene de 1 a 8 paginas de 16 pasos (hasta 128).
 
 CONTROLES
@@ -20,15 +21,17 @@ CONTROLES
   B + Y             SWING: 50 (apagado) 54 58 62 66 70 75 %  (se aplica en modo recto)
   B + L/R           skin anterior/siguiente (colores; archivos en skins\, por defecto 909)
   L / R          pagina anterior/siguiente
-  X (mantener)   FILL: las filas con golpes en el patron de fill reemplazan al patron
+  X (mantener)   FILL: solo suena mientras mantienes X (o con el autofill). Las filas con golpes en el
+                 patron de fill reemplazan al patron; las filas vacias del fill siguen igual. Arriba aparece RELLENO
   Y              alternar edicion PATRON / FILL (el fill es 1 compas de 16 pasos por secuencia)
   START          play / stop
   SELECT + izq/der   BPM -1 / +1        SELECT + L/R   BPM -10 / +10
-  SELECT + arriba/abajo   largo de la secuencia (paginas)
-  SELECT + A     borrar la pagina (o el fill)
+  SELECT + arriba/abajo   largo de la secuencia (1 pagina = 1 compas de 16 pasos, hasta 8).
+                 Al alargar, la pagina nueva sale COPIA de la anterior (si estaba vacia): arma 1 compas y extiendelo.
+  SELECT + A     borrar la pagina (o el fill). Dos veces seguidas: borra TODA la secuencia y vuelve a 1 compas
   SELECT + B     mute de la fila
   SELECT + X     salida SPLIT: bombo solo por izquierda, resto por derecha (para sidechain en Ableton)
-  SELECT + Y     autofill: apagado / cada 2 / 4 / 8 vueltas (suena en la ultima pagina)
+  SELECT + Y     autofill: apagado / cada 2 / 4 / 8 vueltas (suena en la ultima pagina; siempre arranca apagado)
   SELECT + START guardar y salir
 
 SONIDO
