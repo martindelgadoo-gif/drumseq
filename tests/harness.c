@@ -56,6 +56,18 @@ int main(int argc, char **argv)
     /* 1. kits: SYNTH + testkit con formatos variados */
     a = app_new(dir);
     CHECK(a != 0, "app_new");
+    {   /* arranque vacio, extender copia, borrar dos veces = toda la secuencia */
+        int n = 0, p, k;
+        for (p = 0; p < 16; p++) n += app_dbg_get(a, 0, 0, p) + app_dbg_get(a, 0, 1, p);
+        CHECK(n == 0, "la secuencia A arranca vacia");
+        app_button(a, B_A, 1); app_button(a, B_A, 0);   /* paso 0 del bombo */
+        app_button(a, B_SELECT, 1); tap(a, B_UP); app_button(a, B_SELECT, 0);   /* SEL+arriba: largo 2 */
+        CHECK(app_dbg_get(a, 0, 0, 16) == app_dbg_get(a, 0, 0, 0) && app_dbg_get(a, 0, 0, 0) == 1, "al extender copia la pagina anterior");
+        app_button(a, B_SELECT, 1); tap(a, B_A); tap(a, B_A); app_button(a, B_SELECT, 0);   /* SEL+A dos veces */
+        for (k = 0, n = 0; k < 32; k++) n += app_dbg_get(a, 0, 0, k);
+        CHECK(n == 0, "SEL+A dos veces borra toda la secuencia");
+    }
+    app_dbg_demo(a);
     printf("kit actual: %s, samples: %d %d %d %d\n", app_dbg_kitname(a), app_dbg_sample_len(a, 0), app_dbg_sample_len(a, 1), app_dbg_sample_len(a, 2), app_dbg_sample_len(a, 3));
     CHECK(app_dbg_sample_len(a, 0) > 1000, "kit SYNTH tiene bombo");
     app_button(a, B_B, 1); app_button(a, B_DOWN, 1); app_button(a, B_DOWN, 0); app_button(a, B_B, 0);   /* B+abajo = kit siguiente */
@@ -66,6 +78,8 @@ int main(int argc, char **argv)
     CHECK(app_dbg_sample_len(a, 1) == 22050, "snare estereo 24 bits 48000Hz remuestreado");
     CHECK(app_dbg_sample_len(a, 2) == 4410, "hat float32");
     CHECK(app_dbg_sample_len(a, 3) == 4410, "perc 8 bits");
+    CHECK(app_dbg_sample_len(a, 4) == 4410, "clap va a la pista 5");
+    CHECK(app_dbg_sample_len(a, 5) > 1000, "pista 6 sin archivo valido usa sintetico");
     app_button(a, B_B, 1); app_button(a, B_DOWN, 1); app_button(a, B_DOWN, 0); app_button(a, B_B, 0);
     printf("kit tras otro B+abajo: %s\n", app_dbg_kitname(a));
     CHECK(strcmp(app_dbg_kitname(a), "SYNTH") == 0, "vuelve a SYNTH (rotacion)");
@@ -167,6 +181,72 @@ int main(int argc, char **argv)
     CHECK(1, "BPM maximo no revienta");
     wav("/tmp/dsq_out.wav", 0, 1);
     app_free(a);
+
+    /* 7. swing y tresillo */
+    {
+        int k, n, m;
+        long f0[64], fr[64];
+        char d2dir[64];
+        snprintf(d2dir, sizeof d2dir, "%s_sw", dir);
+        { char cmd[96]; snprintf(cmd, sizeof cmd, "mkdir -p %s", d2dir); if (system(cmd)) return 1; }
+        a = app_new(d2dir);
+        for (k = 0; k < 16; k++) { tap(a, B_A); tap(a, B_RIGHT); }
+        app_button(a, B_SELECT, 1); tap(a, B_UP); app_button(a, B_SELECT, 0);   /* largo 2: copia la pagina */
+        app_button(a, B_B, 1); tap(a, B_Y); app_button(a, B_B, 0);   /* swing 54% */
+        app_dbg_clear(a);
+        nrec = 0;
+        tap(a, B_START);
+        run(a, 1.5);
+        n = app_dbg_ntrig(a);
+        for (m = 0, k = 0; k < n && m < 64; k++) if (app_dbg_trig_trk(a, k) == 0) f0[m++] = app_dbg_trig_frame(a, k);
+        CHECK(m >= 6, "swing: hay disparos");
+        printf("swing 54%%: intervalos %ld %ld %ld (recto = 5512)\n", f0[2] - f0[1], f0[3] - f0[2], f0[4] - f0[3]);
+        CHECK(near((double)(f0[3] - f0[2]), 5953.0, 12.0), "swing: la espera antes del paso impar se alarga 8%");
+        CHECK(near((double)(f0[4] - f0[3]), 5071.0, 12.0), "swing: la espera antes del paso par se acorta 8%");
+        CHECK(near((double)(f0[4] - f0[2]), 11025.0, 12.0), "swing: el par de pasos conserva su duracion");
+        app_save(a);
+        app_free(a);
+
+        a = app_new(d2dir);
+        app_button(a, B_B, 1); tap(a, B_A); app_button(a, B_B, 0);    /* tresillo */
+        app_dbg_clear(a);
+        nrec = 0;
+        tap(a, B_START);
+        run(a, 1.5);
+        n = app_dbg_ntrig(a);
+        for (m = 0, k = 0; k < n && m < 64; k++) if ((m == 0 || app_dbg_trig_frame(a, k) != fr[m - 1])) fr[m++] = app_dbg_trig_frame(a, k);
+        {
+            long mn = 1L << 30;
+            for (k = 1; k < m; k++) if (fr[k] - fr[k - 1] < mn) mn = fr[k] - fr[k - 1];
+            printf("tresillo: intervalo minimo %ld (esperado multiplo de 7350)\n", mn);
+            CHECK(m >= 3 && near((double)(mn % 7350 > 3675 ? mn - 7350 : mn % 7350), 0.0, 14.0), "tresillo: pasos alineados a 1/3 de tiempo");
+        }
+        dump(a, "/tmp/dsq_tri.ppm");
+        app_free(a);
+    }
+
+    /* ---- drum bus, sidechain y colores de las pistas 5 y 6 ---- */
+    {
+        int k, lum5, lum6;
+        a = app_new(dir);
+        CHECK(app_bus(a) == 1 && app_sidechain(a) == 1, "bus suave y sidechain leve por defecto");
+        for (k = 0; k < 3; k++) { app_button(a, B_B, 1); tap(a, B_SELECT); app_button(a, B_B, 0); }
+        CHECK(app_bus(a) == 1, "B+SELECT recorre apagado/suave/firme y vuelve");
+        app_button(a, B_B, 1); tap(a, B_SELECT); app_button(a, B_B, 0);
+        CHECK(app_bus(a) == 2, "B+SELECT: firme");
+        for (k = 0; k < 2; k++) { app_button(a, B_B, 1); tap(a, B_START); app_button(a, B_B, 0); }
+        CHECK(app_sidechain(a) == 3, "B+START: sidechain fuerte");
+        app_save(a);
+        app_free(a);
+        a = app_new(dir);
+        CHECK(app_bus(a) == 2 && app_sidechain(a) == 3, "bus y sidechain se guardan en song.dat");
+        app_free(a);
+        pal_derive();
+        lum5 = PALETTE[C_T5][0] + PALETTE[C_T5][1] + PALETTE[C_T5][2];
+        lum6 = PALETTE[C_T6][0] + PALETTE[C_T6][1] + PALETTE[C_T6][2];
+        CHECK(lum5 > 300 && lum6 > 300, "pistas 5 y 6 tienen color visible (no negro)");
+        CHECK(PALETTE[C_T5_H][1] > 0 && PALETTE[C_EMP0][1] > 0 && PALETTE[C_MID0 + 5][1] > 0, "colores derivados calculados");
+    }
 
     printf("\n%s\n", fails ? "HAY FALLAS" : "TODO OK");
     free(rec);
