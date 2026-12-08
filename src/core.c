@@ -49,6 +49,7 @@ struct App {
     int b_used, sel_used, fillheld;
     int quit, dirty, dirty_ms, skin_req;
     int swing;               /* 50..75 (%), 50 = recto */
+    int sc, sc_env, sc_att;  /* sidechain del bombo: nivel 0..3, envolvente, ataque en curso */
     uint8_t tri[NSEQ];       /* 1 = la secuencia va en tresillos (12 pasos por pagina) */
     int flash_ms;
     char flash[48];
@@ -505,6 +506,9 @@ static void seq_defaults(App *a)
     }
 }
 
+static const int SC_DEPTH[4] = { 0, 25, 45, 65 };   /* % que baja todo menos el bombo */
+static const char *SC_NAME[4] = { "SIDECHAIN APAGADO", "SIDECHAIN LEVE", "SIDECHAIN MEDIO", "SIDECHAIN FUERTE" };
+
 static const char MAGIC[4] = { 'D', 'S', 'Q', '3' };
 static const char MAGIC2[4] = { 'D', 'S', 'Q', '2' };   /* formato anterior: 4 pistas */
 
@@ -536,6 +540,7 @@ void app_save(App *a)
     fwrite(a->seq, sizeof(Seq), NSEQ, f);
     fputc(a->swing, f);
     fwrite(a->tri, 1, NSEQ, f);
+    fputc(a->sc, f);
     fclose(f);
     a->dirty = 0;
 }
@@ -578,7 +583,12 @@ static void load_song(App *a, char *kitname)
         int sw = fgetc(f);
         uint8_t tr[NSEQ];
         if (sw >= 50 && sw <= 75) a->swing = sw;
-        if (fread(tr, 1, NSEQ, f) == NSEQ) { int q; for (q = 0; q < NSEQ; q++) a->tri[q] = tr[q] ? 1 : 0; }
+        if (fread(tr, 1, NSEQ, f) == NSEQ) {
+            int q, sc;
+            for (q = 0; q < NSEQ; q++) a->tri[q] = tr[q] ? 1 : 0;
+            sc = fgetc(f);
+            if (sc >= 0 && sc <= 3) a->sc = sc;
+        }
     }
     fclose(f);
     for (s = 0; s < NSEQ; s++) {
@@ -605,6 +615,7 @@ App *app_new(const char *dir)
     snprintf(a->dir, sizeof a->dir, "%s", dir);
     a->bpm = 120;
     a->swing = 50;
+    a->sc = 1;               /* sidechain leve por defecto */
     pal_derive();
     a->queued = -1;
     a->follow = 1;
@@ -664,6 +675,7 @@ static void do_step(App *a)
         if (fill && row_has(s->f[t], PAGE)) v = s->f[t][col];
         if (v && !a->mute[t]) {
             trig(a, t, v == 2 ? 256 : 170);
+            if (t == 0) a->sc_att = 1;
             if (a->dbg_n < 512) { a->dbg_t[a->dbg_n] = a->dbg_frame; a->dbg_trk[a->dbg_n] = (uint8_t)t; a->dbg_n++; }
         }
     }
@@ -682,7 +694,7 @@ static void do_step(App *a)
 
 void app_audio(App *a, int16_t *out, int frames)
 {
-    int i, t;
+    int i, t, duck;
     for (i = 0; i < frames; i++) {
         int l = 0, r = 0;
         a->dbg_frame++;
@@ -696,11 +708,19 @@ void app_audio(App *a, int16_t *out, int frames)
                 do_step(a);
             }
         }
+        if (a->sc_att) {   /* ataque corto (~3 ms) para no hacer clic, luego liberacion */
+            a->sc_env += 65536 / (SR * 3 / 1000);
+            if (a->sc_env >= 65535) { a->sc_env = 65535; a->sc_att = 0; }
+        } else if (a->sc_env > 0) {
+            a->sc_env = (int)(((long long)a->sc_env * ekoef(SR * 130 / 1000)) >> 16);
+        }
+        duck = (SC_DEPTH[a->sc] * a->sc_env) >> 16;          /* 0..% de reduccion */
         for (t = 0; t < NTRK; t++) {
             Voice *v = &a->v[t];
             if (v->on) {
-                int sl = (v->d[2 * v->pos] * v->vol) >> 8;
-                int sr = (v->d[2 * v->pos + 1] * v->vol) >> 8;
+                int g = (t == 0) ? 256 : (256 * (100 - duck)) / 100;
+                int sl = (v->d[2 * v->pos] * v->vol >> 8) * g >> 8;
+                int sr = (v->d[2 * v->pos + 1] * v->vol >> 8) * g >> 8;
                 if (a->split) {
                     int m = (sl + sr) / 2;
                     if (t == 0) l += m; else r += m;
@@ -899,7 +919,11 @@ static void press(App *a, int b)
         break;
     case B_START:
         if (sel) { app_save(a); a->quit = 1; }
-        else {
+        else if (bm) {
+            a->sc = (a->sc + 1) % 4;
+            mark(a);
+            say(a, SC_NAME[a->sc]);
+        } else {
             a->playing = !a->playing;
             if (a->playing) {
                 a->step = 0;
@@ -1164,7 +1188,8 @@ void app_render(App *a, uint8_t *px)
     ui_text(px, 6, 180, a->split ? "SALIDA SPLIT" : "SALIDA ESTEREO", C_DIM);
     if (a->swing > 50 && !tri) txtf(px, 130, 180, C_TEXT, "SWING %d", a->swing);
     else ui_text(px, 130, 180, "SWING --", C_GRID2);
-    if (tri) { key(px, 208, 178, 76, 10, C_SNARE, C_SNARE_H, C_SNARE_L); ui_text(px, 212, 180, "TRESILLO", C_BG); }
+    ui_text(px, 284, 180, "SIDE", a->sc == 0 ? C_GRID2 : (a->sc == 1 ? C_DIM : (a->sc == 2 ? C_TEXT : C_CURSOR)));
+    if (tri) { key(px, 198, 178, 76, 10, C_SNARE, C_SNARE_H, C_SNARE_L); ui_text(px, 202, 180, "TRESILLO", C_BG); }
     if (a->flash_ms > 0) {
         int w = (int)strlen(a->flash) * 8 + 12;
         if (w > W - 4) w = W - 4;
